@@ -195,6 +195,7 @@ type Init = {
 	config: Config;
 	flconfig: FolioConfig;
 	prefix: URL;
+	crossSitePrefix?: URL;
 	cookies: string;
 	codecEncode: (input: string) => string;
 	codecDecode: (input: string) => string;
@@ -317,9 +318,14 @@ class ExecutionContextWrapper {
 			isTopLevel = false;
 			let currentwin = this.global.window;
 			while (currentwin.parent !== currentwin) {
-				const currentclient = (
-					currentwin as unknown as { [FOLIOCLIENT]?: FolioClient }
-				)[FOLIOCLIENT];
+				let currentclient: FolioClient | undefined;
+				try {
+					currentclient = (
+						currentwin as unknown as { [FOLIOCLIENT]?: FolioClient }
+					)[FOLIOCLIENT];
+				} catch {
+					break;
+				}
 				if (!currentclient) {
 					currentwin = currentwin.parent.window;
 					continue;
@@ -342,6 +348,7 @@ class ExecutionContextWrapper {
 			config: this.init.flconfig,
 			prefix: this.init.prefix,
 			routePrefix: new URL(this.init.config.prefix, this.init.prefix),
+			crossSitePrefix: this.init.crossSitePrefix,
 			cookieJar: this.cookieJar,
 			interface: {
 				getInjectScripts: yieldGetInjectScripts(
@@ -350,7 +357,8 @@ class ExecutionContextWrapper {
 					this.init.prefix,
 					this.cookieJar,
 					this.init.codecEncode,
-					this.init.codecDecode
+					this.init.codecDecode,
+					this.init.crossSitePrefix
 				),
 				codecEncode: this.init.codecEncode,
 				codecDecode: this.init.codecDecode,

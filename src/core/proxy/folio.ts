@@ -9,6 +9,8 @@ import { folioPageStateDocuments } from "./folioPageState";
 import { negativeMessage, NEGATIVE } from "../runtime/messages.ts";
 import { runtimeAssetPath } from "../runtime/build.ts";
 import { appPath } from "../runtime/hosting.ts";
+import { fetchServiceMetadata } from "../runtime/serviceMetadata.ts";
+import { attachFrameHost, frameHostOrigin } from "./frameHost.ts";
 
 type FolioControllerInstance = {
   wait(): Promise<void>;
@@ -18,6 +20,11 @@ type FolioControllerInstance = {
     iframe: HTMLIFrameElement,
     options?: { plugins?: unknown[] },
   ): FolioFrameInstance;
+  connectFrameHost(
+    origin: string,
+    send: (message: unknown, transfer: Transferable[]) => void,
+  ): void;
+  disconnectFrameHost(): void;
 };
 
 type FolioFrameInstance = {
@@ -101,6 +108,7 @@ let controller: FolioControllerInstance | null = null;
 let readyPromise: Promise<FolioControllerInstance> | null = null;
 let currentTransportKey = "";
 let generalMochiTransportEnabled = false;
+let frameHostAttached = false;
 
 function getControllerConstructor(): FolioControllerConstructor {
   const globals = (window as unknown as { $folioController?: FolioGlobals })
@@ -773,6 +781,7 @@ export async function initializeFolioController(options: {
       await readyController.wait();
       controller = readyController;
     }
+    attachSiteIsolatedFrames(readyController);
 
     const app = ((window as unknown as Record<string, unknown>)["Lyra"] ??=
       {}) as Record<string, unknown>;
@@ -794,6 +803,15 @@ export async function initializeFolioController(options: {
     }
     throw error;
   }
+}
+
+function attachSiteIsolatedFrames(ctrl: FolioControllerInstance): void {
+  if (frameHostAttached) return;
+  frameHostAttached = true;
+  void fetchServiceMetadata().then((metadata) => {
+    const origin = frameHostOrigin(metadata?.frameHost, window.location);
+    if (origin) attachFrameHost(ctrl, origin);
+  });
 }
 
 async function waitForFolioController(

@@ -48,11 +48,31 @@ fi
 )
 wasm-bindgen --target web --out-dir out/ ../target/wasm32-unknown-unknown/release/wasm.wasm
 
-if [[ "$OSTYPE" == "darwin"* ]] || [[ "$OSTYPE" == "freebsd"* ]] || [[ "$OSTYPE" == "dragonfly"* ]]; then
-	sed -i '' 's/import.meta.url/""/g' out/wasm.js
-else
-	sed -i 's/import.meta.url/""/g' out/wasm.js
-fi
+sedi() {
+	if [[ "$OSTYPE" == "darwin"* ]] || [[ "$OSTYPE" == "freebsd"* ]] || [[ "$OSTYPE" == "dragonfly"* ]]; then
+		sed -i '' "$@"
+	else
+		sed -i "$@"
+	fi
+}
+
+sedi 's/import.meta.url/""/g' out/wasm.js
+sedi 's/if (!(module instanceof WebAssembly.Module)) {/if (__folio_ArrayBuffer_isView(module)) {/' out/wasm.js
+sedi 's/module = new WebAssembly.Module(module);/module = new __folio_WebAssembly_Module(module);/' out/wasm.js
+sedi 's/const instance = new WebAssembly.Instance(module, imports);/const instance = new __folio_WebAssembly_Instance(module, imports);/' out/wasm.js
+{
+	echo 'const __folio_WebAssembly_Module = WebAssembly.Module;'
+	echo 'const __folio_WebAssembly_Instance = WebAssembly.Instance;'
+	echo 'const __folio_ArrayBuffer_isView = ArrayBuffer.isView;'
+	echo 'export function __folio_reset() { wasm = undefined; cachedUint8ArrayMemory0 = null; cachedDataViewMemory0 = null; }'
+} >> out/wasm.js
+echo 'export function __folio_reset(): void;' >> out/wasm.d.ts
+for patched in '__folio_ArrayBuffer_isView(module)' 'new __folio_WebAssembly_Module(module)' 'new __folio_WebAssembly_Instance(module, imports)'; do
+	if ! grep -qF "$patched" out/wasm.js; then
+		echo "rewriter glue no longer matches the expected wasm-bindgen output... /ᐠ - ˕ -マ"
+		exit 1
+	fi
+done
 
 cd ../../
 

@@ -9,11 +9,14 @@ import { createLocationProxy } from "@client/location";
 import { createWrapFn } from "@client/shared/wrap";
 import { LifecycleHooks } from "@client/events";
 import {
+	parseAncestorOrigins,
 	rewriteUrl,
 	RewriteUrlOptions,
 	unrewriteUrl,
 	type URLMeta,
 } from "@rewriters/url";
+import { openRoute } from "@/shared/route";
+import { QP } from "@/fetch/parse";
 import {
 	flagEnabled,
 	HtmlRewriterHooks,
@@ -42,6 +45,7 @@ import {
 	Object_getOwnPropertyDescriptor,
 	Object_defineProperty,
 	_Map,
+	_URLSearchParams,
 } from "@/shared/snapshot";
 
 type IfEquals<T, U, Y = unknown, N = never> =
@@ -149,6 +153,15 @@ export type FolioModule = {
 	default: (client: FolioClient, self: GlobalThis) => void;
 };
 
+export function sameOriginWindow(win: Window): boolean {
+	try {
+		Reflect_has(win, FOLIOCLIENT);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 function findBox(global: Window, seen: Window[]): SingletonBox | null {
 	if (seen.includes(global)) return null;
 	seen.push(global);
@@ -185,6 +198,33 @@ function findBox(global: Window, seen: Window[]): SingletonBox | null {
 
 	return null;
 }
+
+type TrappedCall = {
+	returned: boolean;
+	value: any;
+	invoke: (...args: any[]) => any;
+};
+
+const applyCallPrototype = {
+	return(this: any, value: any) {
+		this.returned = true;
+		this.value = value;
+	},
+	call(this: any) {
+		this.returned = true;
+		this.value = this.invoke(this.fn, this.this, this.args);
+		return this.value;
+	},
+};
+
+const constructCallPrototype = {
+	return: applyCallPrototype.return,
+	call(this: any) {
+		this.returned = true;
+		this.value = this.invoke(this.fn, this.args, this.newTarget);
+		return this.value;
+	},
+};
 
 export class FolioClient {
 	locationProxy: any;
@@ -399,7 +439,7 @@ export class FolioClient {
 					currentWin
 				);
 				if (!frame) {
-					return null;
+					return curclient.routeParams.get(QP.topFrame);
 				}
 				if (!frame.name) {
 					dbg.error(
@@ -425,6 +465,9 @@ export class FolioClient {
 					}
 
 					const parentWin = client.global.parent.window;
+					if (!sameOriginWindow(parentWin)) {
+						return client.routeParams.get(QP.parentFrame);
+					}
 					if (parentWin[FOLIOCLIENT]) {
 						const parentClient = parentWin[FOLIOCLIENT];
 						const frame = parentClient.descriptors.get(
@@ -506,6 +549,12 @@ export class FolioClient {
 
 				return "";
 			},
+			get ancestorOrigins(): string[] | undefined {
+				return iswindow ? client.ancestorOrigins : undefined;
+			},
+			get documentOrigin(): string {
+				return client.documentOrigin;
+			},
 		};
 		this.locationProxy = createLocationProxy(this, global);
 
@@ -559,6 +608,59 @@ export class FolioClient {
 
 	private urlSource = "";
 	private urlTarget = "";
+	private routeParamsSource = "";
+	private routeParamsValue: URLSearchParams = new _URLSearchParams();
+	private ancestorOriginsDocument: Document | null = null;
+	private ancestorOriginsValue: string[] = [];
+
+	get routeParams(): URLSearchParams {
+		const href = this.global.location.href;
+		if (href !== this.routeParamsSource) {
+			this.routeParamsSource = href;
+			try {
+				this.routeParamsValue = openRoute(href).searchParams;
+			} catch {
+				this.routeParamsValue = new _URLSearchParams();
+			}
+		}
+		return this.routeParamsValue;
+	}
+
+	get documentOrigin(): string {
+		const url = this.url;
+		if (
+			url.protocol === "about:" &&
+			(url.pathname === "blank" || url.pathname === "srcdoc")
+		) {
+			const inherited = iswindow
+				? this.box.inheritedMessageOrigins.get(this.global.document)
+				: undefined;
+			return typeof inherited === "string" ? inherited : "null";
+		}
+		return url.origin;
+	}
+
+	get ancestorOrigins(): string[] {
+		if (!iswindow) return [];
+		const document = this.global.document;
+		if (this.ancestorOriginsDocument !== document) {
+			this.ancestorOriginsValue = this.readAncestorOrigins();
+			this.ancestorOriginsDocument = document;
+		}
+		return this.ancestorOriginsValue;
+	}
+
+	private readAncestorOrigins(): string[] {
+		const self = this.global as unknown as Window;
+		const parent = self.parent;
+		if (parent === self) return [];
+		if (!sameOriginWindow(parent)) {
+			return parseAncestorOrigins(this.routeParams.get(QP.ancestorOrigins)) ?? [];
+		}
+		const parentClient = (parent as unknown as { [FOLIOCLIENT]?: FolioClient })[FOLIOCLIENT];
+		if (!parentClient) return [];
+		return [parentClient.documentOrigin, ...parentClient.ancestorOrigins];
+	}
 
 	get url(): _URL {
 		const href = this.global.location.href;
@@ -584,6 +686,7 @@ export class FolioClient {
 
 		this.global.location.href = this.rewriteUrl(url, {
 			navigateType: "location",
+			selfNavigation: true,
 		});
 	}
 
@@ -693,30 +796,21 @@ return { apply, construct };
 				args: any[],
 				newTarget: AnyFunction
 			) {
-				let returnValue: any = undefined;
-				let earlyreturn = false;
-
-				const ctx: ProxyCtx<any, "construct"> = {
+				const ctx = {
+					__proto__: constructCallPrototype,
 					fn: constructor,
 					this: null,
 					args,
-					newTarget: newTarget,
-					return: (r: any) => {
-						earlyreturn = true;
-						returnValue = r;
-					},
-					call: () => {
-						earlyreturn = true;
-						returnValue = constructFn(ctx.fn, ctx.args, ctx.newTarget);
-
-						return returnValue;
-					},
-				};
+					newTarget,
+					invoke: constructFn,
+					returned: false,
+					value: undefined,
+				} as unknown as ProxyCtx<any, "construct"> & TrappedCall;
 
 				handler.construct(ctx);
 
-				if (earlyreturn) {
-					return returnValue;
+				if (ctx.returned) {
+					return ctx.value;
 				}
 
 				return constructFn(ctx.fn, ctx.args, ctx.newTarget);
@@ -724,31 +818,23 @@ return { apply, construct };
 		}
 
 		if (handler.apply) {
+			const debugTrampolines = this.flagEnabled("debugTrampolines");
 			h.apply = (fn: any, that: any, args: any[]) => {
-				let returnValue: any = undefined;
-				let earlyreturn = false;
-
-				const ctx: ProxyCtx<any, "apply"> = {
+				const ctx = {
+					__proto__: applyCallPrototype,
 					fn,
 					this: that,
 					args,
 					newTarget: null,
-					return: (r: any) => {
-						earlyreturn = true;
-						returnValue = r;
-					},
-					call: () => {
-						earlyreturn = true;
-						returnValue = applyFn(ctx.fn, ctx.this, ctx.args);
-
-						return returnValue;
-					},
-				};
-				if (!this.flagEnabled("debugTrampolines")) {
+					invoke: applyFn,
+					returned: false,
+					value: undefined,
+				} as unknown as ProxyCtx<any, "apply"> & TrappedCall;
+				if (!debugTrampolines) {
 					handler.apply(ctx);
 
-					if (earlyreturn) {
-						return returnValue;
+					if (ctx.returned) {
+						return ctx.value;
 					}
 					return applyFn(ctx.fn, ctx.this, ctx.args);
 				}
@@ -790,8 +876,8 @@ return { apply, construct };
 
 				Error.prepareStackTrace = pst;
 
-				if (earlyreturn) {
-					return returnValue;
+				if (ctx.returned) {
+					return ctx.value;
 				}
 
 				return applyFn(ctx.fn, ctx.this, ctx.args);

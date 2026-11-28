@@ -11,27 +11,6 @@ import {
 	Number,
 	String,
 } from "@/shared/snapshot";
-import { FOLIOCLIENT } from "@/symbols";
-
-function siteAncestorOrigins(self: GlobalThis): string[] {
-	const origins: string[] = [];
-	let current: GlobalThis | Window = self;
-	for (;;) {
-		let ancestorClient: FolioClient | undefined;
-		try {
-			const parent: Window = current.parent;
-			if (parent === current) break;
-			ancestorClient = parent[FOLIOCLIENT];
-			current = parent;
-		} catch {
-			break;
-		}
-		if (!ancestorClient) break;
-		origins.push(ancestorClient.url.origin);
-	}
-
-	return origins;
-}
 
 function createAncestorOriginsList(
 	self: GlobalThis,
@@ -157,7 +136,7 @@ export function createLocationProxy(client: FolioClient, self: GlobalThis) {
 					apply() {
 						ancestorOrigins ??= createAncestorOriginsList(
 							self,
-							siteAncestorOrigins(self)
+							client.ancestorOrigins
 						);
 
 						return ancestorOrigins;
@@ -193,7 +172,7 @@ export function createLocationProxy(client: FolioClient, self: GlobalThis) {
 					}
 				);
 
-				args[0] = client.rewriteUrl(url);
+				args[0] = client.rewriteUrl(url, { selfNavigation: true });
 				Reflect_apply(target, self.location, args);
 			},
 		});
@@ -217,7 +196,7 @@ export function createLocationProxy(client: FolioClient, self: GlobalThis) {
 					}
 				);
 
-				args[0] = client.rewriteUrl(url);
+				args[0] = client.rewriteUrl(url, { selfNavigation: true });
 				Reflect_apply(target, self.location, args);
 			},
 		});

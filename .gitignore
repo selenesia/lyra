@@ -14,5 +14,6 @@ public/b/rv/
 public/b/rivet/
 cache/
 .adcash-zone.tag
+.frame-host
 .tutorial-revision*
 ecosystem.config.cjs

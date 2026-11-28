@@ -29,7 +29,7 @@ self.addEventListener("activate", (event) => {
         );
       }),
       self.registration.navigationPreload
-        ? (self.__LYRA_APP_BASE__
+        ? (isFolio
           ? self.registration.navigationPreload.disable()
           : self.registration.navigationPreload.enable())
         : Promise.resolve(),
@@ -473,6 +473,13 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
 
   const realUrl = unwrapUrl(url);
+  const sealedFolioRoute =
+    isFolio && url.origin === self.location.origin && url.pathname === FOLIO_PATH;
+  const accelerated =
+    !sealedFolioRoute &&
+    !!realUrl &&
+    realUrl.startsWith("http") &&
+    isAcceleratedRequest(request);
 
   if (url.pathname.startsWith(MOCHI_PREFIX)) {
     if (request.method !== "GET") return;
@@ -515,8 +522,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (realUrl && realUrl.startsWith("http") && isLargeFile(realUrl, request)) {
-    return event.respondWith(handleLargeFile(request, realUrl));
+  if (accelerated && isLargeFile(realUrl, request)) {
+    return event.respondWith(
+      handleLargeFile(request, realUrl).then(withRequestUrl),
+    );
   }
 
   if (realUrl && realUrl.includes("/!!/")) {
@@ -544,13 +553,13 @@ self.addEventListener("fetch", (event) => {
             ? event.preloadResponse.catch(() => null)
             : Promise.resolve(null);
 
-        if (realUrl && realUrl.startsWith("http")) {
+        if (accelerated) {
           const cacheHit = await handleCacheableCrossOrigin(
             request,
             url,
             realUrl,
           );
-          if (cacheHit) return cacheHit;
+          if (cacheHit) return withRequestUrl(cacheHit);
         }
 
         if (isFolio) {
@@ -563,7 +572,11 @@ self.addEventListener("fetch", (event) => {
               ? folio.shouldRoute(event)
               : !!folio.route(event);
           if (!shouldRoute && isFolioRoute) {
-            await reviveFolioRoutes();
+            await reviveFolioRoutes(
+              () =>
+                typeof folio.shouldRoute === "function" &&
+                folio.shouldRoute(event),
+            );
             shouldRoute =
               typeof folio.shouldRoute === "function"
                 ? folio.shouldRoute(event)

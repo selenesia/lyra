@@ -3,6 +3,8 @@ import {
 	Number_isSafeInteger,
 	Error,
 	Array_isArray,
+	TextDecoder_decode,
+	TextEncoder_encode,
 } from "@/shared/snapshot";
 import { base64ToBytes } from "@/shared/util";
 import { ProxyCtx, FolioClient } from "@client/index";
@@ -123,10 +125,8 @@ function doUnrewrite(
 
 	const extracted = extractTag(stringified);
 	if (!extracted) return ctx.return(stringified);
-	const [tag, tagOffset, tagStart] = extracted;
+	const [tag, tagIndex, tagStart] = extracted;
 
-	const fnStart = tagStart - tagOffset;
-	const fnEnd = fnStart + stringified.length;
 	const rewrites = getRewrites(client, tag);
 
 	if (!rewrites) {
@@ -134,6 +134,16 @@ function doUnrewrite(
 
 		return ctx.return(stringified);
 	}
+
+	const bytes = TextEncoder_encode(stringified);
+	const tagOffset =
+		bytes.length === stringified.length
+			? tagIndex
+			: TextEncoder_encode(stringified.slice(0, tagIndex)).length;
+	const fnStart = tagStart - tagOffset;
+	const fnEnd = fnStart + bytes.length;
+	const text = (from: number, to?: number) =>
+		TextDecoder_decode(bytes.subarray(from, to));
 
 	let i = 0;
 	while (i < rewrites.length) {
@@ -152,7 +162,7 @@ function doUnrewrite(
 	let lastpos = 0;
 
 	for (const rewrite of fnrewrites) {
-		newString += stringified.slice(lastpos, rewrite.start - fnStart);
+		newString += text(lastpos, rewrite.start - fnStart);
 
 		if (rewrite.type === RewriteType.Insert) {
 			lastpos = rewrite.start + rewrite.size - fnStart;
@@ -164,7 +174,7 @@ function doUnrewrite(
 		}
 	}
 
-	newString += stringified.slice(lastpos);
+	newString += text(lastpos);
 	newString = newString.replace(`${SCRAMTAG}${tagStart} ${tag}*/`, "");
 
 	return ctx.return(newString);

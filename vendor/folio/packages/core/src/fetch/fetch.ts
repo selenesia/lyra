@@ -14,10 +14,17 @@ import {
 import { rewriteUrl, unrewriteBlob, unrewriteUrl } from "@rewriters/url";
 import { QP, parseRequest } from "./parse";
 import { FolioHeaders, registrableDomain } from "@/shared";
-import { isDocument, isRedirect, normalizeContentType } from "./util";
+import {
+	hasNullBodyStatus,
+	isDocument,
+	isRedirect,
+	normalizeContentType,
+	sandboxUnrewritableDocument,
+} from "./util";
 import { rewriteBody } from "./body";
 import { Tap } from "@/Tap";
 import {
+	clientHintsResponseOrigin,
 	computeFetchSite,
 	rewriteRequestHeaders,
 	rewriteResponseHeaders,
@@ -70,10 +77,29 @@ export async function doHandleFetch(
 		}
 	}
 
-	const newheaders = rewriteRequestHeaders(request, handler, parsed);
+	await handler.clientHints.load();
+	let newheaders = rewriteRequestHeaders(request, handler, parsed);
 
 	let responseBody: BodyType;
-	const response = await doNetworkFetch(handler, request, parsed, newheaders);
+	let response = await doNetworkFetch(handler, request, parsed, newheaders);
+
+	const hintsOrigin = clientHintsResponseOrigin(parsed);
+	if (hintsOrigin) {
+		handler.clientHints.accept(hintsOrigin, response.rawHeaders);
+		if (
+			!isStreamBody(request.body) &&
+			handler.clientHints.missingCritical(
+				hintsOrigin,
+				response.rawHeaders,
+				newheaders
+			)
+		) {
+			await handleCookies(handler, request, parsed, response.rawHeaders);
+			await response.body?.cancel().catch(() => {});
+			newheaders = rewriteRequestHeaders(request, handler, parsed);
+			response = await doNetworkFetch(handler, request, parsed, newheaders);
+		}
+	}
 
 	await handleCookies(handler, request, parsed, response.rawHeaders);
 
@@ -99,8 +125,11 @@ export async function doHandleFetch(
 		response.rawHeaders
 	);
 
-	if (isRedirect(response)) {
-		const location = openRoute(responseHeaders.get("location"));
+	const redirectLocation = isRedirect(response)
+		? responseHeaders.get("location")
+		: null;
+	if (redirectLocation) {
+		const location = openRoute(redirectLocation);
 		const referer = newheaders.get("Referer");
 
 		let initiatorOriginUrl: URL | undefined;
@@ -150,13 +179,14 @@ export async function doHandleFetch(
 		responseHeaders.set("location", sealRoute(location));
 	}
 
-	if (response.body && !isRedirect(response)) {
+	if (response.body && !redirectLocation && !hasNullBodyStatus(response)) {
 		responseBody = await rewriteBody(handler, request, parsed, response, () =>
 			doNetworkFetch(handler, request, parsed, newheaders, false)
 		);
 
 		normalizeContentType(parsed, responseHeaders);
 	}
+	sandboxUnrewritableDocument(parsed, responseHeaders);
 
 	const respcontext: typeof handler.hooks.fetch.response.context = {
 		request,
@@ -220,6 +250,10 @@ export async function doNetworkFetch(
 		} else {
 			earlyResponse = BareResponse.fromNativeResponse(resp);
 		}
+	} else if (reqprops.url.protocol === "data:") {
+		earlyResponse = BareResponse.fromNativeResponse(
+			await handler.fetchDataUrl(reqprops.url.href)
+		);
 	} else {
 		if (request.signal) {
 			const transport = handler.client.transport;
@@ -295,6 +329,10 @@ function logFailedNonGetRequest(
 		secFetchDest: headers.get("sec-fetch-dest"),
 		hasCookie: headers.has("cookie"),
 	});
+}
+
+function isStreamBody(body: BodyType | null): boolean {
+	return typeof ReadableStream !== "undefined" && body instanceof ReadableStream;
 }
 
 function isBlobOrDataUrl(url: _URL): boolean {

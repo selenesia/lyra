@@ -117,6 +117,7 @@ return {
         main: resolve(__dirname, "src/index.html"),
         404: resolve(__dirname, "src/404.html"),
         player: resolve(__dirname, "src/player.html"),
+        ...(staticMode ? {} : { frames: resolve(__dirname, "src/frames.html") }),
       },
       output: {
         entryFileNames: `${assetPath}.js`,

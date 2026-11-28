@@ -28,6 +28,21 @@ export function createRuntimeApis(context: ChromeApiContext) {
     senderDocumentId,
   } = context;
   let lastError: { message: string } | undefined;
+  const openPorts = new Set<() => void>();
+  let watchingPageHide = false;
+  const watchPageHide = () => {
+    if (watchingPageHide) return;
+    watchingPageHide = true;
+    try {
+      realm.addEventListener(
+        "pagehide",
+        () => {
+          for (const disconnect of [...openPorts]) disconnect();
+        },
+        { capture: true },
+      );
+    } catch {}
+  };
   const canReceive = (
     target: ExtensionState | undefined,
   ): target is ExtensionState => {
@@ -175,10 +190,14 @@ export function createRuntimeApis(context: ChromeApiContext) {
       let disconnected = false;
       let connected = false;
       const pendingMessages: unknown[] = [];
+      const disconnectCaller = () => disconnectFrom("caller");
+      openPorts.add(disconnectCaller);
+      watchPageHide();
 
       const disconnectFrom = (side: "caller" | "remote") => {
         if (disconnected) return;
         disconnected = true;
+        openPorts.delete(disconnectCaller);
         pendingMessages.length = 0;
         ext.ports.delete(portId);
         queueMicrotask(() => {
@@ -200,7 +219,7 @@ export function createRuntimeApis(context: ChromeApiContext) {
               if (!disconnected) remoteSide.onMessage.fire(payload, remotePort);
             });
         },
-        disconnect: () => disconnectFrom("caller"),
+        disconnect: disconnectCaller,
         onMessage: callerSide.onMessage.toApi(),
         onDisconnect: callerSide.onDisconnect.toApi(),
       };

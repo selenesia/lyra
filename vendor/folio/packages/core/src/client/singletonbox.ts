@@ -12,6 +12,8 @@ export class SingletonBox {
 	documents: Map<Document, FolioClient> = new Map();
 	histories: Map<History, FolioClient> = new Map();
 	locations: Map<Location, FolioClient> = new Map();
+	inheritedMessageOrigins = new WeakMap<Document, string | Document>();
+	frameMessageOrigins = new WeakMap<object, string>();
 	writeRewriters = new WeakMap<Document, IncrementalHtmlRewriter>();
 	unproxy = new Map<any, any>();
 

@@ -16,6 +16,7 @@ import {
 import { createSearchSuggestionService } from "./search-suggestions.mjs";
 import { allowMetrics, createMetrics } from "./metrics.mjs";
 import { createSourceBuildId } from "../build-id.mjs";
+import { createFrameHost } from "./frame-host.mjs";
 import { productionStaticGateway } from "./static-backend.mjs";
 import { ADCASH_LIBRARY_PATH, adcashEmbedderPolicy, createAdcash } from "./adcash.mjs";
 import {
@@ -33,6 +34,7 @@ const stopNotices = notices.serve({ presence: connectPresence, socketPath: notic
 const chat = startChat({ root: ROOT });
 const adcash = createAdcash({ root: ROOT });
 const PORT = Number.parseInt(process.env.PORT || "4444", 10);
+const frameHost = createFrameHost(process.env.LYRA_FRAME_HOST ?? "");
 const TURN_HEALTH_HOST = process.env.TURN_HEALTH_HOST || "127.0.0.1";
 const TURN_HEALTH_PORT = Number.parseInt(process.env.TURN_PORT || "3478", 10);
 const TURN_HEALTH_TIMEOUT_MS = 2_000;
@@ -171,6 +173,7 @@ function baseHeaders(cacheControl, extra = {}) {
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Embedder-Policy": "require-corp",
     "Cross-Origin-Resource-Policy": "cross-origin",
+    "Origin-Agent-Cluster": "?1",
     "X-Content-Type-Options": "nosniff",
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload",
     ...extra,
@@ -577,6 +580,33 @@ async function injectAdcashPage(req, response) {
   return new Response(adcash.injectHtml(await response.text()), { status: 200, headers });
 }
 
+async function frameHostFetch(req, pathname) {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return new Response(negativeMessage("method not allowed"), {
+      status: 405,
+      headers: baseHeaders(NO_STORE_CACHE_CONTROL, {
+        "Content-Type": "text/plain; charset=utf-8",
+        Allow: "GET, HEAD",
+      }),
+    });
+  }
+  const response =
+    pathname === "/"
+      ? await serveFile(req, path.join(distPath, "frames.html"), NO_STORE_CACHE_CONTROL)
+      : pathname.startsWith("/b/") || pathname.startsWith("/assets/")
+        ? await routeStatic(req, pathname)
+        : null;
+  return (
+    response ||
+    new Response(negativeMessage("not found"), {
+      status: 404,
+      headers: baseHeaders(NO_STORE_CACHE_CONTROL, {
+        "Content-Type": "text/plain; charset=utf-8",
+      }),
+    })
+  );
+}
+
 async function appFetch(req, server, url) {
   const pathname = url.pathname;
   const clientIp = getClientIp(req, server);
@@ -597,6 +627,8 @@ async function appFetch(req, server, url) {
       }),
     });
   }
+
+  if (frameHost.isFrameHost(url.hostname)) return frameHostFetch(req, pathname);
 
   const method = req.method;
   const canServeBody = method === "GET" || method === "HEAD";
@@ -665,6 +697,7 @@ async function appFetch(req, server, url) {
       version: packageData.version,
       build: buildFingerprint,
       turn: turnConfigForRequest(req),
+      ...frameHost.metadataFor(url.hostname),
     });
   }
 

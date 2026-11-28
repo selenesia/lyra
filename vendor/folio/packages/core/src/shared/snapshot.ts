@@ -214,7 +214,7 @@ export type _TextEncoder = Wrapped<TextEncoder>;
 
 export function makeWrap<T extends object>(source: T): Wrapped<T> {
 	if (typeof source === "function") {
-		return new Proxy(source, {}) as Wrapped<T>;
+		return source as Wrapped<T>;
 	}
 
 	function getAllPropertyDescriptors(obj: object) {

@@ -4,6 +4,11 @@ import { rewriteUrl, unrewriteBlob, URLMeta } from "@rewriters/url";
 import { FolioContext } from "@/shared";
 import { _URL } from "./snapshot";
 
+function targetsOwnFrame(attrs?: Record<string, string | undefined>): boolean {
+	const target = attrs?.formtarget || attrs?.target;
+	return !target || target.toLowerCase() === "_self";
+}
+
 export const htmlRules: {
 	[key: string]: "*" | string[] | ((...any: any[]) => string | null);
 	fn: (
@@ -18,12 +23,21 @@ export const htmlRules: {
 			rewriteUrl(value, context, meta, { navigateType: "location" }),
 
 		src: ["embed", "img", "frame", "input", "track"],
-		href: ["a", "area", "image"],
+		href: ["image"],
 		data: ["object"],
-		action: ["form"],
-		formaction: ["button", "input", "textarea", "submit"],
 		poster: ["video"],
 		"xlink:href": ["image"],
+	},
+	{
+		fn: (value, context, meta, attrs) =>
+			rewriteUrl(value, context, meta, {
+				navigateType: "location",
+				selfNavigation: targetsOwnFrame(attrs),
+			}),
+
+		href: ["a", "area"],
+		action: ["form"],
+		formaction: ["button", "input", "textarea", "submit"],
 	},
 	{
 		fn: (value, context, meta, attrs) => {

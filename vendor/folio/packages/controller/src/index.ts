@@ -6,6 +6,7 @@ import {
 } from "@mercuryworkshop/proxy-transports";
 import { deepmerge } from "@fastify/deepmerge";
 import {
+	ClientHintsCache,
 	CookieJar,
 	defaultConfig as folioDefaultConfig,
 	rewriteUrl,
@@ -215,6 +216,45 @@ function makeId(): string {
 	return Math.random().toString(36).substring(2, 10);
 }
 
+const FRAME_HOST_COOKIE_SYNC_TIMEOUT_MS = 1500;
+
+function configForOrigin(config: Config, origin: string): Config {
+	const rebase = (value: string) => {
+		const url = new URL(value, location.href);
+		return url.origin === location.origin
+			? new URL(url.pathname + url.search, origin).href
+			: url.href;
+	};
+	return {
+		...config,
+		folioPath: rebase(config.folioPath),
+		injectPath: rebase(config.injectPath),
+		wasmPath: rebase(config.wasmPath),
+	};
+}
+
+function settleWithin(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+	return new Promise<void>((resolve) => {
+		const timeout = setTimeout(resolve, timeoutMs);
+		promise.then(
+			() => {
+				clearTimeout(timeout);
+				resolve();
+			},
+			() => {
+				clearTimeout(timeout);
+				resolve();
+			}
+		);
+	});
+}
+
+type FrameHostLink = {
+	origin: string;
+	port: MessagePort;
+	rpc: RpcHelper<Controllerbound, SWbound>;
+};
+
 function cookieContextForTransport(
 	headers: FolioHeaders,
 	target: URL
@@ -257,9 +297,12 @@ export class Controller {
 	folioConfig: FolioConfig;
 	prefix: string;
 	cookieJar = new CookieJar();
+	clientHints = new ClientHintsCache();
 	frames: Frame[] = [];
 	serviceWorkerController: ServiceWorker;
 	guardServiceWorkerRevive = true;
+	frameHostOrigin: string | null = null;
+	private frameHostLink: FrameHostLink | null = null;
 
 	private ready: Promise<void>;
 	private readyResolve!: () => void;
@@ -313,9 +356,12 @@ export class Controller {
 			}, 5000);
 		},
 		request: async (data) => {
-			const path = openRoute(data.rawUrl).pathname;
+			const route = openRoute(data.rawUrl);
+			const path = route.pathname;
 			const frame = this.frames.find((f) => path.startsWith(f.prefix));
 				if (!frame) throw new Error("no frame found for request /ᐠ - ˕ -マ");
+			const fetchHandler = frame.fetchHandlerFor(route.origin);
+			if (!fetchHandler) throw new Error("no frame found for request /ᐠ - ˕ -マ");
 			const abort = new AbortController();
 			this.requestAborts.set(data.requestId, abort);
 			let streaming = false;
@@ -342,7 +388,7 @@ export class Controller {
 
 				const sjheaders = FolioHeaders.fromRawHeaders(data.initialHeaders);
 
-				const fetchresponse = await frame.fetchHandler.handleFetch({
+				const fetchresponse = await fetchHandler.handleFetch({
 					signal: abort.signal,
 					initialHeaders: sjheaders,
 					rawClientUrl: data.rawClientUrl
@@ -391,16 +437,25 @@ export class Controller {
 					streaming = true;
 				}
 
+				let body = fetchresponse.body;
+				if (
+					body instanceof Uint8Array &&
+					body.buffer instanceof ArrayBuffer &&
+					body.byteOffset === 0 &&
+					body.byteLength === body.buffer.byteLength
+				) {
+					body = body.buffer;
+				}
+
 				return [
 					{
-						body: fetchresponse.body,
+						body,
 						status: fetchresponse.status,
 						statusText: fetchresponse.statusText,
 						headers: fetchresponse.headers.toRawHeaders(),
 					},
-					fetchresponse.body instanceof ReadableStream ||
-					fetchresponse.body instanceof ArrayBuffer
-						? [fetchresponse.body]
+					body instanceof ReadableStream || body instanceof ArrayBuffer
+						? [body]
 						: [],
 				];
 			} catch (e) {
@@ -459,6 +514,7 @@ export class Controller {
 						await this.loadSavedCookies(true);
 						if (options?.clear) {
 							this.cookieJar.clear();
+							this.clientHints.clear();
 						}
 						this.applyCookieSyncEntries(cookies);
 						await this.persistCookies();
@@ -602,6 +658,7 @@ export class Controller {
 
 				if (payload.options?.clear) {
 					this.cookieJar.clear();
+					this.clientHints.clear();
 				}
 				this.applyCookieSyncEntries(payload.cookies);
 
@@ -672,19 +729,96 @@ export class Controller {
 		cookies: SerializedCookieSyncEntry[],
 		options: CookieSyncOptions = {}
 	): Promise<void> {
-		if (!this.port) {
-			return;
-		}
-
 		const visibleCookies = cookies.filter(
 			({ cookie }) => !/(?:^|;)\s*httponly(?:;|$)/i.test(cookie)
 		);
 		if (visibleCookies.length === 0 && !options.clear) return;
 
-		await this.rpc.call("sendSetCookie", {
-			cookies: visibleCookies,
-			options,
+		const payload = { cookies: visibleCookies, options };
+		const frameHost = this.frameHostLink;
+		await Promise.all([
+			this.port ? this.rpc.call("sendSetCookie", payload) : undefined,
+			frameHost && this.frameHostOrigin === frameHost.origin
+				? settleWithin(
+						frameHost.rpc.call("sendSetCookie", payload),
+						FRAME_HOST_COOKIE_SYNC_TIMEOUT_MS
+					)
+				: undefined,
+		]);
+	}
+
+	connectFrameHost(
+		origin: string,
+		send: (message: unknown, transfer: Transferable[]) => void
+	) {
+		if (new URL(origin).origin !== origin || origin === location.origin) {
+			throw new Error("invalid frame host origin... /ᐠ - ˕ -マ");
+		}
+		this.disconnectFrameHost(false);
+
+		const channel = new MessageChannel();
+		const port = channel.port1;
+		const link: FrameHostLink = {
+			origin,
+			port,
+			rpc: new RpcHelper<Controllerbound, SWbound>(
+				{
+					...this.methods,
+					ready: async () => {
+						if (this.frameHostLink !== link) return;
+						this.frameHostOrigin = origin;
+						for (const frame of this.frames) frame.setFrameHost(origin);
+					},
+				},
+				"tabchannel-" + this.id,
+				(data, transfer) => port.postMessage(data, transfer)
+			),
+		};
+		port.onmessage = (event) => link.rpc.recieve(event.data);
+		port.onmessageerror = (event) => {
+			console.error("frame host port messageerror /ᐠ - ˕ -マ", event);
+		};
+		this.frameHostLink = link;
+
+		send(
+			{
+				$controller$init: {
+					prefix: this.prefix,
+					id: this.id,
+				},
+			},
+			[channel.port2]
+		);
+	}
+
+	async fetchBlob(url: string): Promise<Response> {
+		const frameHost = this.frameHostLink;
+		if (
+			!frameHost ||
+			this.frameHostOrigin !== frameHost.origin ||
+			!url.startsWith(`blob:${frameHost.origin}/`)
+		) {
+			return fetch(url);
+		}
+		const blob = await frameHost.rpc.call("fetchBlob", { url });
+		return new Response(blob.body, {
+			status: blob.status,
+			statusText: blob.statusText,
+			headers: blob.headers,
 		});
+	}
+
+	disconnectFrameHost(resetFrames = true) {
+		const link = this.frameHostLink;
+		this.frameHostLink = null;
+		if (link) {
+			link.port.onmessage = null;
+			link.port.onmessageerror = null;
+			link.port.close();
+		}
+		if (!resetFrames || this.frameHostOrigin === null) return;
+		this.frameHostOrigin = null;
+		for (const frame of this.frames) frame.setFrameHost(null);
 	}
 
 	private async loadSavedCookies(force = false): Promise<void> {
@@ -737,6 +871,7 @@ export class Controller {
 		for (const frame of this.frames) {
 			frame.controller.transport = transport;
 			frame.fetchHandler.client.transport = transport;
+			if (frame.frameHostFetchHandler) frame.frameHostFetchHandler.client.transport = transport;
 		}
 	}
 
@@ -748,6 +883,7 @@ export class Controller {
 		}
 		element ??= document.createElement("iframe");
 		const frame = new Frame(this, element, options);
+		if (this.frameHostOrigin) frame.setFrameHost(this.frameHostOrigin);
 		this.frames.push(frame);
 		return frame;
 	}
@@ -776,6 +912,7 @@ export class Frame {
 	id: string;
 	prefix: string;
 	fetchHandler: FolioFetchHandler;
+	frameHostFetchHandler: FolioFetchHandler | null = null;
 	hooks: {
 		fetch: FetchHooks;
 		init: FrameInitHooks;
@@ -783,25 +920,36 @@ export class Frame {
 	};
 
 	get context(): FolioContext {
+		return this.createContext(location.origin, this.controller.frameHostOrigin);
+	}
+
+	private createContext(origin: string, crossSiteOrigin: string | null): FolioContext {
+		const config = configForOrigin(this.controller.config, origin);
+		const prefix = new URL(this.prefix, origin);
+		const crossSitePrefix = crossSiteOrigin
+			? new URL(this.prefix, crossSiteOrigin)
+			: undefined;
 		return {
 			config: this.controller.folioConfig,
-			prefix: new URL(this.prefix, location.href),
-			routePrefix: new URL(this.controller.config.prefix, location.href),
+			prefix,
+			routePrefix: new URL(config.prefix, origin),
+			crossSitePrefix,
 			cookieJar: this.controller.cookieJar,
 			interface: {
 				getInjectScripts: yieldGetInjectScripts(
-					this.controller.config,
+					config,
 					this.controller.folioConfig,
-					new URL(this.prefix, location.href),
+					prefix,
 					this.controller.cookieJar,
-					this.controller.config.codec.encode,
-					this.controller.config.codec.decode
+					config.codec.encode,
+					config.codec.decode,
+					crossSitePrefix
 				),
 				getWorkerInjectScripts: (meta, type, script) => {
 					let str = "";
 
-					str += script(this.controller.config.folioPath);
-					str += script(sealRoute(new URL(this.prefix + this.controller.config.virtualWasmPath, location.href)));
+					str += script(config.folioPath);
+					str += script(sealRoute(new URL(this.prefix + config.virtualWasmPath, origin)));
 					str += script(
 						"data:text/javascript;charset=utf-8;base64," +
 							base64Encode(`
@@ -817,10 +965,10 @@ export class Frame {
 						const context = {
 							config: flconfig,
 							prefix,
-							routePrefix: new URL("${this.controller.config.prefix}", location.href),
+							routePrefix: new URL("${config.prefix}", location.href),
 							interface: {
-								codecEncode: ${this.controller.config.codec.encode.toString()},
-								codecDecode: ${this.controller.config.codec.decode.toString()},
+								codecEncode: ${config.codec.encode.toString()},
+								codecDecode: ${config.codec.decode.toString()},
 							},
 						};
 
@@ -836,24 +984,22 @@ export class Frame {
 
 					return str;
 				},
-				codecEncode: this.controller.config.codec.encode,
-				codecDecode: this.controller.config.codec.decode,
+				codecEncode: config.codec.encode,
+				codecDecode: config.codec.decode,
 			},
 		};
 	}
 
-	public plugins: ManagedPlugin[] = [];
-	constructor(
-		public controller: Controller,
-		public element: HTMLIFrameElement,
-		public options: FrameOptions = {}
-	) {
-		this.id = makeId();
-		this.prefix = this.controller.prefix + this.id + "/";
-
-		this.fetchHandler = new FolioFetchHandler({
+	private createFetchHandler(
+		context: FolioContext,
+		hooks?: FolioFetchHandler["hooks"]
+	): FolioFetchHandler {
+		const controller = this.controller;
+		return new FolioFetchHandler({
 			crossOriginIsolated: self.crossOriginIsolated,
-			context: this.context,
+			context,
+			hooks,
+			clientHints: controller.clientHints,
 			transport: controller.transport,
 			async sendSetCookie(cookies, options) {
 				await controller.persistCookies();
@@ -866,12 +1012,46 @@ export class Frame {
 				);
 			},
 			async fetchBlobUrl(url) {
-				return BareResponse.fromNativeResponse(await fetch(url));
+				return BareResponse.fromNativeResponse(await controller.fetchBlob(url));
 			},
 			async fetchDataUrl(url) {
 				return BareResponse.fromNativeResponse(await fetch(url));
 			},
 		});
+	}
+
+	fetchHandlerFor(origin: string): FolioFetchHandler | null {
+		if (origin === this.fetchHandler.context.prefix.origin) return this.fetchHandler;
+		const frameHost = this.frameHostFetchHandler;
+		return frameHost && origin === frameHost.context.prefix.origin ? frameHost : null;
+	}
+
+	setFrameHost(origin: string | null) {
+		const hooks = this.fetchHandler.context.hooks;
+		this.fetchHandler.context = {
+			...this.createContext(location.origin, origin),
+			hooks,
+		};
+		this.frameHostFetchHandler = origin
+			? this.createFetchHandler(
+					this.createContext(origin, location.origin),
+					this.fetchHandler.hooks
+				)
+			: null;
+	}
+
+	public plugins: ManagedPlugin[] = [];
+	constructor(
+		public controller: Controller,
+		public element: HTMLIFrameElement,
+		public options: FrameOptions = {}
+	) {
+		this.id = makeId();
+		this.prefix = this.controller.prefix + this.id + "/";
+
+		this.fetchHandler = this.createFetchHandler(
+			this.createContext(location.origin, null)
+		);
 
 		this.hooks = {
 			fetch: this.fetchHandler.hooks.fetch,

@@ -10,7 +10,10 @@ import { FolioHeaders } from "@/shared/headers";
 import { HtmlRewriterHooks, FolioContext } from "@/shared";
 import { Tap, TapInstance } from "@/Tap";
 import { doHandleFetch } from "./fetch";
+import { ClientHintsCache } from "./clientHints";
 import { _URL, _Map } from "@/shared/snapshot";
+
+export { ClientHintsCache } from "./clientHints";
 
 export interface FolioFetchRequest {
 	signal?: AbortSignal;
@@ -77,6 +80,8 @@ export type FetchHandlerInit = {
 	transport: ProxyTransport;
 	context: FolioContext;
 	crossOriginIsolated?: boolean;
+	clientHints?: ClientHintsCache;
+	hooks?: FolioFetchHandler["hooks"];
 
 	sendSetCookie: (
 		cookies: CookieSyncEntry[],
@@ -100,6 +105,7 @@ export class FolioFetchHandler extends EventTarget {
 	public client: BareCompatibleClient;
 	public crossOriginIsolated: boolean = false;
 	public context: FolioContext;
+	public clientHints: ClientHintsCache;
 
 	public trackedClients: Map<string, FolioFetchTrackedClient> =
 		new _Map<string, FolioFetchTrackedClient>();
@@ -122,11 +128,12 @@ export class FolioFetchHandler extends EventTarget {
 		super();
 		this.client = new BareCompatibleClient(init.transport);
 		this.context = init.context;
+		this.clientHints = init.clientHints ?? new ClientHintsCache();
 		this.crossOriginIsolated = init.crossOriginIsolated || false;
 		this.sendSetCookie = init.sendSetCookie;
 		this.fetchDataUrl = init.fetchDataUrl;
 		this.fetchBlobUrl = init.fetchBlobUrl;
-		this.hooks = {
+		this.hooks = init.hooks ?? {
 			rewriter: {
 				html: Tap.create<HtmlRewriterHooks>(),
 			},

@@ -18,6 +18,7 @@ import {
 import { createSearchSuggestionService } from "./search-suggestions.mjs";
 import { NO_STORE_CACHE_CONTROL, REVALIDATE_CACHE_CONTROL } from "./cache.mjs";
 import { createSourceBuildId } from "../build-id.mjs";
+import { createFrameHost } from "./frame-host.mjs";
 
 let shuttingDown = false;
 
@@ -31,6 +32,16 @@ const searchSuggestionService = createSearchSuggestionService();
 const dnsService = createDnsService();
 
 const PORT = Number.parseInt(process.env.PORT || "4444", 10);
+const frameHost = createFrameHost(
+  process.env.LYRA_FRAME_HOST ?? "frames.localhost",
+);
+const DEV_FRAME_HOST_PATHS = [
+  "/b/",
+  "/@",
+  "/node_modules/",
+  "/app/frameHostEntry.ts",
+  "/core/",
+];
 const DEV_MOCHI_PORT = Number.parseInt(process.env.MOCHI_PORT || "4002", 10);
 const DEV_ISAO_PORT = Number.parseInt(process.env.ISAO_PORT || "4003", 10);
 const DEV_CLOUDSYNC_PORT = Number.parseInt(
@@ -137,7 +148,22 @@ function setIsolationHeaders(_req, res, next) {
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
   res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  res.setHeader("Origin-Agent-Cluster", "?1");
   next();
+}
+
+function serveFrameHost(req, res, next) {
+  if (!frameHost.isFrameHost(req.hostname)) return next();
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return sendText(res, 405, negativeMessage("method not allowed"));
+  }
+  if (req.path === "/") {
+    return transformHtml(vite, req, res, path.join(srcPath, "frames.html"));
+  }
+  if (DEV_FRAME_HOST_PATHS.some((prefix) => req.path.startsWith(prefix))) {
+    return next();
+  }
+  return sendText(res, 404, negativeMessage("not found"));
 }
 
 function sendText(res, status, body) {
@@ -309,6 +335,7 @@ const stopNotices = notices.serve({ presence: connectPresence, socketPath: notic
 const chat = startChat({ root: ROOT });
 app.set("trust proxy", 1);
 app.use(setIsolationHeaders);
+app.use(serveFrameHost);
 app.get("/api/presence", (req, res) => {
   const abort = new AbortController();
   res.on("close", () => abort.abort());
@@ -432,6 +459,7 @@ app.get("/api/stuff", (req, res) => {
     version: packageData.version,
     build: buildFingerprint(),
     turn: turnConfigForRequest(req),
+    ...frameHost.metadataFor(req.hostname),
   });
 });
 

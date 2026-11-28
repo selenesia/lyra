@@ -24,6 +24,7 @@ use crate::{
 	rewrite::rewrite,
 };
 
+#[allow(unused)]
 macro_rules! audit_skip {
 	($($t:tt)*) => {};
 }
@@ -210,6 +211,53 @@ where
 		}
 	}
 
+	fn handle_destructured_target(
+		&mut self,
+		target: &AssignmentTarget<'data>,
+		restids: &mut Vec<Atom<'data>>,
+		location_assigned: &mut bool,
+	) {
+		match target {
+			AssignmentTarget::AssignmentTargetIdentifier(i) => {
+				if i.name == "location" {
+					self.jschanges.add(rewrite!(i.span, TempVar));
+					*location_assigned = true;
+				}
+			}
+			AssignmentTarget::StaticMemberExpression(_)
+			| AssignmentTarget::ComputedMemberExpression(_) => {
+				self.handle_assignment_target_member(target);
+			}
+			AssignmentTarget::PrivateFieldExpression(p) => {
+				walk::walk_expression(self, &p.object);
+			}
+			AssignmentTarget::ObjectAssignmentTarget(o) => {
+				self.recurse_object_assignment_target(o, restids, location_assigned);
+			}
+			AssignmentTarget::ArrayAssignmentTarget(a) => {
+				self.recurse_array_assignment_target(a, restids, location_assigned);
+			}
+			_ => walk::walk_assignment_target(self, target),
+		}
+	}
+
+	fn handle_destructured_key(&mut self, key: &PropertyKey<'data>) {
+		match key {
+			PropertyKey::StaticIdentifier(_)
+			| PropertyKey::StringLiteral(_)
+			| PropertyKey::NumericLiteral(_)
+			| PropertyKey::RegExpLiteral(_)
+			| PropertyKey::BigIntLiteral(_)
+			| PropertyKey::PrivateIdentifier(_) => {}
+			_ => {
+				self.jschanges.add(rewrite!(key.span(), WrapProperty));
+				if let Some(expression) = key.as_expression() {
+					walk::walk_expression(self, expression);
+				}
+			}
+		}
+	}
+
 	fn recurse_object_assignment_target(
 		&mut self,
 		s: &ObjectAssignmentTarget<'data>,
@@ -227,13 +275,13 @@ where
 						restids.push(i.name);
 					}
 				}
-				_ => panic!("unexpected object assignment rest target... /ᐠ - ˕ -マ"),
+				target => self.handle_destructured_target(target, restids, location_assigned),
 			}
 		}
 		for prop in &s.properties {
 			match prop {
 				AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
-					if UNSAFE_GLOBALS.contains(&p.binding.name.to_string().as_str()) {
+					if UNSAFE_GLOBALS.contains(&p.binding.name.as_str()) {
 						let mut tempvar = false;
 						if p.binding.name == "location" {
 							tempvar = true;
@@ -255,7 +303,7 @@ where
 				AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
 					match &p.name {
 						PropertyKey::StaticIdentifier(id) => {
-							if UNSAFE_GLOBALS.contains(&id.name.to_string().as_str()) {
+							if UNSAFE_GLOBALS.contains(&id.name.as_str()) {
 								self.jschanges.add(rewrite!(
 									p.name.span(),
 									RewriteProperty { ident: id.name }
@@ -263,55 +311,32 @@ where
 							}
 						}
 						PropertyKey::StringLiteral(s) => {
-							if UNSAFE_GLOBALS.contains(&s.value.to_string().as_str()) {
-								self.jschanges
-									.add(rewrite!(s.span(), RewriteProperty { ident: s.value }));
+							if UNSAFE_GLOBALS.contains(&s.value.as_str()) {
+								self.jschanges.add(rewrite!(
+									s.span.shrink(1),
+									RewriteProperty { ident: s.value }
+								));
 							}
 						}
-
-						PropertyKey::NumericLiteral(_)
-						| PropertyKey::RegExpLiteral(_)
-						| PropertyKey::BigIntLiteral(_)
-						| PropertyKey::PrivateIdentifier(_) => {}
-
-						_ => {
-							self.jschanges.add(rewrite!(p.name.span(), WrapProperty));
-						}
+						key => self.handle_destructured_key(key),
 					}
 
-					let target;
-
-					if let Some(t) = p.binding.as_assignment_target() {
-						target = t;
-					} else {
-						match &p.binding {
-							AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d) => {
-								target = &d.binding;
-								walk::walk_expression(self, &d.init);
-							}
-							_ => unreachable!(),
+					match &p.binding {
+						AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d) => {
+							walk::walk_expression(self, &d.init);
+							self.handle_destructured_target(&d.binding, restids, location_assigned);
 						}
-					}
-
-					match &target {
-						AssignmentTarget::ObjectAssignmentTarget(p) => {
-							self.recurse_object_assignment_target(p, restids, location_assigned);
-						}
-						AssignmentTarget::AssignmentTargetIdentifier(p) => {
-							if p.name == "location" {
-								self.jschanges.add(rewrite!(p.span(), TempVar));
-								*location_assigned = true;
+						binding => {
+							if let Some(target) = binding.as_assignment_target() {
+								self.handle_destructured_target(target, restids, location_assigned);
 							}
 						}
-						AssignmentTarget::ArrayAssignmentTarget(a) => {
-							self.recurse_array_assignment_target(a, restids, location_assigned);
-						}
-						_ => {}
 					}
 				}
 			}
 		}
 	}
+
 	fn recurse_array_assignment_target(
 		&mut self,
 		s: &oxc::ast::ast::ArrayAssignmentTarget<'data>,
@@ -321,28 +346,18 @@ where
 		for elem in (&s.elements).into_iter().flatten() {
 			match elem {
 				AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(p) => {
-					if let Some(name) = p.binding.get_identifier_name()
-						&& name == "location"
-					{
-						self.jschanges.add(rewrite!(p.span(), TempVar));
-						*location_assigned = true;
-					}
+					self.handle_destructured_target(&p.binding, restids, location_assigned);
 					walk::walk_expression(self, &p.init);
 				}
-				AssignmentTargetMaybeDefault::AssignmentTargetIdentifier(p) => {
-					if p.name == "location" {
-						self.jschanges.add(rewrite!(p.span(), TempVar));
-						*location_assigned = true;
+				element => {
+					if let Some(target) = element.as_assignment_target() {
+						self.handle_destructured_target(target, restids, location_assigned);
 					}
 				}
-				AssignmentTargetMaybeDefault::ObjectAssignmentTarget(o) => {
-					self.recurse_object_assignment_target(o, restids, location_assigned);
-				}
-				AssignmentTargetMaybeDefault::ArrayAssignmentTarget(a) => {
-					self.recurse_array_assignment_target(a, restids, location_assigned);
-				}
-				_ => {}
 			}
+		}
+		if let Some(r) = &s.rest {
+			self.handle_destructured_target(&r.target, restids, location_assigned);
 		}
 	}
 
@@ -361,14 +376,14 @@ where
 				}
 			}
 			BindingPatternKind::AssignmentPattern(p) => {
-				walk::walk_binding_pattern(self, &p.left);
+				self.recurse_binding_pattern(&p.left, restids, no_shadow, location_assigned);
 				walk::walk_expression(self, &p.right);
 			}
 			BindingPatternKind::ObjectPattern(p) => {
 				for prop in &p.properties {
 					match &prop.key {
 						PropertyKey::StaticIdentifier(id) => {
-							if UNSAFE_GLOBALS.contains(&id.name.to_string().as_str()) {
+							if UNSAFE_GLOBALS.contains(&id.name.as_str()) {
 								if prop.shorthand {
 									let mut tempvar = false;
 									if no_shadow && id.name == "location" {
@@ -383,6 +398,9 @@ where
 										}
 									));
 
+									if let BindingPatternKind::AssignmentPattern(d) = &prop.value.kind {
+										walk::walk_expression(self, &d.right);
+									}
 									continue;
 								}
 								if no_shadow && id.name == "location" {
@@ -405,22 +423,14 @@ where
 							}
 						}
 						PropertyKey::StringLiteral(id) => {
-							if UNSAFE_GLOBALS.contains(&id.value.to_string().as_str()) {
+							if UNSAFE_GLOBALS.contains(&id.value.as_str()) {
 								self.jschanges.add(rewrite!(
 									id.span.shrink(1),
 									RewriteProperty { ident: id.value }
 								));
 							}
 						}
-
-						PropertyKey::NumericLiteral(_)
-						| PropertyKey::RegExpLiteral(_)
-						| PropertyKey::BigIntLiteral(_)
-						| PropertyKey::PrivateIdentifier(_) => {}
-
-						_ => {
-							self.jschanges.add(rewrite!(prop.key.span(), WrapProperty));
-						}
+						key => self.handle_destructured_key(key),
 					}
 					self.recurse_binding_pattern(
 						&prop.value,
@@ -441,11 +451,28 @@ where
 								restids.push(i.name);
 							}
 						}
-						_ => panic!("unexpected object binding rest target... /ᐠ - ˕ -マ"),
+						_ => self.recurse_binding_pattern(
+							&r.argument,
+							restids,
+							no_shadow,
+							location_assigned,
+						),
 					}
 				}
 			}
-			BindingPatternKind::ArrayPattern(_) => {}
+			BindingPatternKind::ArrayPattern(p) => {
+				for element in (&p.elements).into_iter().flatten() {
+					self.recurse_binding_pattern(element, restids, no_shadow, location_assigned);
+				}
+				if let Some(r) = &p.rest {
+					self.recurse_binding_pattern(
+						&r.argument,
+						restids,
+						no_shadow,
+						location_assigned,
+					);
+				}
+			}
 		}
 	}
 
@@ -500,29 +527,8 @@ where
 			self.handle_var_declarator(v, &mut restids, &mut location_assigned);
 			declare_local_location = location_assigned;
 		} else {
-			let target = left.as_assignment_target().unwrap();
-			match target {
-				AssignmentTarget::AssignmentTargetIdentifier(s) => {
-					if &s.name == "location" {
-						self.jschanges.add(rewrite!(s.span, TempVar));
-						location_assigned = true;
-					}
-				}
-
-				AssignmentTarget::StaticMemberExpression(_)
-				| AssignmentTarget::ComputedMemberExpression(_) => {
-					self.handle_assignment_target_member(target);
-				}
-				AssignmentTarget::ObjectAssignmentTarget(o) => {
-					self.recurse_object_assignment_target(o, &mut restids, &mut location_assigned);
-				}
-				AssignmentTarget::ArrayAssignmentTarget(a) => {
-					self.recurse_array_assignment_target(a, &mut restids, &mut location_assigned);
-				}
-				AssignmentTarget::PrivateFieldExpression(_) => {
-					audit_skip!("private field can never contain anything unsafe");
-				}
-				_ => {}
+			if let Some(target) = left.as_assignment_target() {
+				self.handle_destructured_target(target, &mut restids, &mut location_assigned);
 			}
 			declare_local_location = false;
 		}
@@ -583,12 +589,11 @@ where
 	#[coverage_checked(NewExpression)]
 	fn visit_new_expression(&mut self, it: &NewExpression<'data>) {
 		match &it.callee {
-			Expression::StaticMemberExpression(_) | Expression::Identifier(_) => {
+			Expression::StaticMemberExpression(_)
+			| Expression::ComputedMemberExpression(_)
+			| Expression::Identifier(_) => {
 				self.jschanges.add(rewrite!(it.callee.span(), WrapNew));
 				walk::walk_expression(self, &it.callee);
-			}
-			Expression::ComputedMemberExpression(c) => {
-				walk::walk_expression(self, &c.expression);
 			}
 			_ => {
 				walk::walk_expression(self, &it.callee);
@@ -619,6 +624,13 @@ where
 				}
 			}
 			MemberExpression::ComputedMemberExpression(s) => {
+				if matches!(&s.expression, Expression::StringLiteral(key) if key.value == "postMessage")
+					&& !matches!(&s.object, Expression::Super(_))
+				{
+					self.jschanges.add(rewrite!(s.object.span(), WrapPostMessage));
+					walk::walk_expression(self, &s.object);
+					return;
+				}
 				self.handle_computed_member_expression(s);
 			}
 			_ => {}
@@ -639,6 +651,9 @@ where
 			"top(0): none of the unsafe globals can be called as functions, other than eval which we handle above"
 		);
 		if let Expression::Identifier(s) = &it.callee {
+			if s.name == "postMessage" {
+				self.jschanges.add(rewrite!(s.span, WrapFn { enclose: false }));
+			}
 			if s.name == "eval" && !it.optional {
 				self.jschanges.add(rewrite!(
 					it.span,
@@ -744,7 +759,7 @@ where
 		for prop in &it.properties {
 			if let ObjectPropertyKind::ObjectProperty(p) = prop
 				&& let Expression::Identifier(s) = &p.value
-				&& UNSAFE_GLOBALS.contains(&s.name.to_string().as_str())
+				&& UNSAFE_GLOBALS.contains(&s.name.as_str())
 				&& p.shorthand
 			{
 				self.jschanges
@@ -776,6 +791,14 @@ where
 		for param in &it.params.items {
 			self.recurse_binding_pattern(
 				&param.pattern,
+				&mut restids,
+				false,
+				&mut location_assigned,
+			);
+		}
+		if let Some(rest) = &it.params.rest {
+			self.recurse_binding_pattern(
+				&rest.argument,
 				&mut restids,
 				false,
 				&mut location_assigned,
@@ -821,6 +844,14 @@ where
 		for param in &it.params.items {
 			self.recurse_binding_pattern(
 				&param.pattern,
+				&mut restids,
+				false,
+				&mut location_assigned,
+			);
+		}
+		if let Some(rest) = &it.params.rest {
+			self.recurse_binding_pattern(
+				&rest.argument,
 				&mut restids,
 				false,
 				&mut location_assigned,
@@ -1036,8 +1067,8 @@ where
 					}
 				}
 			}
-			AssignmentTarget::PrivateFieldExpression(_) => {
-				audit_skip!("PrivateField LHS: brand check throws TypeError before exposure");
+			AssignmentTarget::PrivateFieldExpression(p) => {
+				walk::walk_expression(self, &p.object);
 			}
 			_ => {}
 		}

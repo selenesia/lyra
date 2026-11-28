@@ -58,6 +58,7 @@ export type SWbound = {
 			options?: CookieSyncOptions;
 		},
 	];
+	fetchBlob: [{ url: string }, TransferResponse & { body: ArrayBuffer }];
 };
 
 export type ControllerRpc = {

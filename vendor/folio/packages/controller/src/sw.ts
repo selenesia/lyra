@@ -114,6 +114,22 @@ class ControllerReference {
 	) {
 		this.rpc = new RpcHelper(
 			{
+				fetchBlob: async ({ url }): Promise<[SWbound["fetchBlob"][1], Transferable[]]> => {
+					if (typeof url !== "string" || !url.startsWith(`blob:${self.location.origin}/`)) {
+						throw new Error("blob url is not owned by this service worker... /ᐠ - ˕ -マ");
+					}
+					const response = await fetch(url);
+					const body = await response.arrayBuffer();
+					return [
+						{
+							body,
+							status: response.status,
+							statusText: response.statusText,
+							headers: [...response.headers],
+						},
+						[body],
+					];
+				},
 				sendSetCookie: async ({ cookies, options }) => {
 					const clients = await self.clients.matchAll();
 					const ids: string[] = [];

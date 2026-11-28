@@ -658,7 +658,6 @@ fn blocked_upstream_header(name: &str) -> bool {
             | "proxy-authenticate"
             | "accept-encoding"
     ) || name.starts_with("x-mochi-")
-        || name.starts_with("cf-")
 }
 
 fn valid_session_id(value: &str) -> bool {

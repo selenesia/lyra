@@ -111,6 +111,10 @@ export async function rewriteResponseHeaders(
 
 	if (parsed.destination === "document" || parsed.destination === "iframe") {
 		headers.set("Referrer-Policy", "unsafe-url");
+		if (handler.context.crossSitePrefix) {
+			headers.set("Origin-Agent-Cluster", "?1");
+			headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+		}
 	}
 
 	return headers;
@@ -167,8 +171,38 @@ export function rewriteRequestHeaders(
 
 	applyFetchMetadataHeaders(headers, request, parsed, handler);
 	applyBrowserHeaders(headers, parsed);
+	handler.clientHints.apply(
+		headers,
+		clientHintsRequestOrigin(request, parsed, handler)
+	);
 
 	return headers;
+}
+
+function isTopFrameNavigation(parsed: FolioFetchParsed): boolean {
+	return (
+		parsed.destination === "document" ||
+		(parsed.destination === "iframe" && !parsed.isIframe)
+	);
+}
+
+export function clientHintsResponseOrigin(
+	parsed: FolioFetchParsed
+): string | null {
+	return isTopFrameNavigation(parsed) && isPotentiallyTrustworthy(parsed.url)
+		? parsed.url.origin
+		: null;
+}
+
+function clientHintsRequestOrigin(
+	request: FolioFetchRequest,
+	parsed: FolioFetchParsed,
+	handler: FolioFetchHandler
+): string | null {
+	if (!isPotentiallyTrustworthy(parsed.url)) return null;
+	if (isTopFrameNavigation(parsed)) return parsed.url.origin;
+	const initiator = resolveFetchInitiatorUrl(request, parsed, handler);
+	return initiator?.origin === parsed.url.origin ? parsed.url.origin : null;
 }
 
 type BrowserNavigator = Navigator & {

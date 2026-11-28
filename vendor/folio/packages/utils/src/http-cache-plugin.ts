@@ -47,6 +47,11 @@ function age(headers: Headers, receivedAt: number): number {
 	return Math.max(apparent, upstream) + Math.max(0, (Date.now() - receivedAt) / 1000);
 }
 
+function opaqueTag(tag: string): string {
+	const trimmed = tag.trim();
+	return trimmed.startsWith("W/") ? trimmed.slice(2) : trimmed;
+}
+
 function cacheKey(url: string, headers: Headers): Request {
 	return new Request("https://fl-cache.invalid/" + encodeURIComponent(url), { headers });
 }
@@ -231,19 +236,16 @@ export class HttpCachePlugin extends ManagedPlugin {
 				}
 				return;
 			}
-			if (!entry || !this.isCurrent(entry)) return;
-			if (req.method === "HEAD") {
-				if (props.response.status >= 200 && props.response.status < 400) {
-					await this.updateCache(entry, cache => cache.delete(entry.key, { ignoreVary: true }));
-				}
-				return;
-			}
+			if (!entry) return;
 			const receivedAt = Date.now();
 			let response = props.response;
 			if (response.status === 304 && entry.stored) {
 				const updated = rawHeaders(response.rawHeaders);
-				if (updated.has("etag") && entry.validator && updated.get("etag") !== entry.validator) {
-					props.response = bareResponse(null, 502, "", new Headers({ "cache-control": "no-store" }), entry.url);
+				if (updated.has("etag") && entry.validator && opaqueTag(updated.get("etag")!) !== opaqueTag(entry.validator)) {
+					const output = new Headers(entry.stored.headers);
+					output.delete(STORED_AT_HEADER);
+					props.response = bareResponse(entry.stored.body, entry.stored.status, entry.stored.statusText, output, entry.url);
+					await this.updateCache(entry, cache => cache.delete(entry.key, { ignoreVary: true }));
 					return;
 				}
 				const merged = new Headers(entry.stored.headers);
@@ -253,6 +255,13 @@ export class HttpCachePlugin extends ManagedPlugin {
 				for (const [name, value] of updated) merged.set(name, value);
 				response = bareResponse(entry.stored.body, entry.stored.status, entry.stored.statusText, merged, entry.url);
 				props.response = response;
+			}
+			if (!this.isCurrent(entry)) return;
+			if (req.method === "HEAD") {
+				if (props.response.status >= 200 && props.response.status < 400) {
+					await this.updateCache(entry, cache => cache.delete(entry.key, { ignoreVary: true }));
+				}
+				return;
 			}
 			await this.updateCache(entry, cache => cache.delete(entry.key, { ignoreVary: true }));
 			const headers = rawHeaders(response.rawHeaders);

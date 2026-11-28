@@ -136,6 +136,27 @@ function urlExt(targetUrl) {
   }
 }
 
+const ACCELERATED_DESTINATIONS = new Set([
+  "",
+  "audio",
+  "video",
+  "image",
+  "font",
+  "track",
+]);
+
+function isAcceleratedRequest(request) {
+  return (
+    request.mode !== "navigate" &&
+    ACCELERATED_DESTINATIONS.has(request.destination || "")
+  );
+}
+
+function withRequestUrl(response) {
+  if (!response || !response.url || response.type === "opaque") return response;
+  return new Response(response.body, response);
+}
+
 function isLargeFile(url, request) {
   try {
     const ext = urlExt(url);

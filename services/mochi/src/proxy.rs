@@ -247,7 +247,7 @@ pub async fn proxy_handler(
         }
     };
     if let Err(reason) = validate_public_target(&target_url) {
-        warn!("blocked proxy target: {}{}", reason, NEGATIVE);
+        warn!("blocked proxy target: {}", reason);
         return classified_error_response(
             StatusCode::FORBIDDEN,
             "invalid-request",

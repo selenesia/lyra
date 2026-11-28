@@ -4,6 +4,7 @@ import {
 	TextEncoder_encode,
 	Object_keys,
 	Object_defineProperty,
+	_WeakSet,
 } from "@/shared/snapshot";
 import { base64Decode, bytesToBase64 } from "@/shared/util";
 import { rewriteCss, unrewriteCss } from "@rewriters/css";
@@ -103,6 +104,7 @@ function collectAttributeMap(
 }
 
 export default function (client: FolioClient, self: typeof window) {
+	const realmPinnedElements = new _WeakSet<Element>([]);
 	const attrObject = {
 		nonce: [self.HTMLElement],
 		integrity: [self.HTMLScriptElement, self.HTMLLinkElement],
@@ -284,6 +286,7 @@ export default function (client: FolioClient, self: typeof window) {
 			});
 
 			if (ruleList) {
+				realmPinnedElements.add(ctx.this);
 				const ret = ruleList.fn(
 					value,
 					client.context,
@@ -326,6 +329,7 @@ export default function (client: FolioClient, self: typeof window) {
 			});
 
 			if (ruleList) {
+				realmPinnedElements.add(ctx.this);
 				ctx.args[2] = ruleList.fn(
 					value,
 					client.context,

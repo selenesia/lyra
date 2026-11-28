@@ -95,6 +95,21 @@ function generateSearchUrl(query: string): string {
   return finalUrl;
 }
 
+const GAME_SOURCE_HOST =
+  /(?:^|\.)(?:jsdelivr\.net|googleusercontent\.com|githack\.com|selenite\.cc|wasm\.rip|gn-math\.dev|truffled\.lol|d20q8iy6t6707a\.cloudfront\.net)$/;
+
+export function isGameSourceUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      GAME_SOURCE_HOST.test(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function getInternalRouteUrl(query: string): string | null {
   const trimmed = query.trim();
   if (!trimmed) return null;
@@ -127,11 +142,7 @@ export async function handleSearch(
     return;
   }
   const searchURL = executeBang(query) || generateSearchUrl(query);
-  const isGame =
-    Boolean(_gameName) ||
-    /jsdelivr|googleusercontent|githack|selenite|wasm\.rip|gn-math\.dev|truffled|d20q8iy6t6707a\.cloudfront\.net/.test(
-      searchURL,
-    );
+  const isGame = Boolean(_gameName) || isGameSourceUrl(searchURL);
   if (isGame) {
     let processedURL = searchURL;
     if (

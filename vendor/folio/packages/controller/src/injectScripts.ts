@@ -23,7 +23,8 @@ export function yieldGetInjectScripts(
 	prefix: URL,
 	cookieJar: CookieJar,
 	codecEncode: (input: string) => string,
-	codecDecode: (input: string) => string
+	codecDecode: (input: string) => string,
+	crossSitePrefix?: URL
 ) {
 	const getInjectScripts: FolioInterface["getInjectScripts"] = (
 		meta,
@@ -43,6 +44,7 @@ export function yieldGetInjectScripts(
 						config: ${JSON.stringify(config)},
 						flconfig: ${JSON.stringify(flconfig)},
 						prefix: new URL("${prefix.href}"),
+						crossSitePrefix: ${crossSitePrefix ? `new URL("${crossSitePrefix.href}")` : "undefined"},
 						cookies: ${JSON.stringify(cookieJar.dumpForJs())},
 						codecEncode: ${codecEncode.toString()},
 						codecDecode: ${codecDecode.toString()},

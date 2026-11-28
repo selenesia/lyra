@@ -333,7 +333,10 @@ async function runFolioProxy(engine, event, timeoutMs, notifyOnFailure = true) {
   return response;
 }
 
-async function reviveFolioRoutes() {
+const ROUTE_REVIVE_TIMEOUT_MS = 2000;
+const ROUTE_REVIVE_POLL_MS = 50;
+
+async function reviveFolioRoutes(isRouted) {
   try {
     const clients = await self.clients.matchAll({
       includeUncontrolled: true,
@@ -344,7 +347,13 @@ async function reviveFolioRoutes() {
         client.postMessage({ $controller$swrevive: { routeMiss: true } });
       } catch {}
     }
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    for (
+      let waited = 0;
+      waited < ROUTE_REVIVE_TIMEOUT_MS && !isRouted();
+      waited += ROUTE_REVIVE_POLL_MS
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, ROUTE_REVIVE_POLL_MS));
+    }
   } catch {}
 }
 
@@ -358,7 +367,10 @@ function isUnreadableFolioRoute(url) {
   }
 }
 
+const STALE_ROUTE_RETRY_SCRIPT = `<script>(async()=>{const key="lyra-route-retry:"+location.href;try{if(sessionStorage.getItem(key))return;sessionStorage.setItem(key,"1");const registration=await navigator.serviceWorker.getRegistration(location.href);if(!registration)return;await registration.update();const worker=registration.installing||registration.waiting;if(worker)await new Promise(resolve=>{const done=()=>{if(worker.state==="activated"||worker.state==="redundant")resolve()};worker.addEventListener("statechange",done);setTimeout(resolve,5000);done()});if(registration.active&&registration.active!==navigator.serviceWorker.controller||worker)location.reload()}catch{}})()</script>`;
+
 function staleFolioRouteResponse(isNavigate) {
+  self.registration.update().catch(() => {});
   const message = swNegativeMessage(
     "this link expired after an update, reopen the site",
   );
@@ -375,7 +387,7 @@ function staleFolioRouteResponse(isNavigate) {
     });
   }
   return new Response(
-    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>link expired</title></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.5 system-ui,sans-serif;padding:16px;box-sizing:border-box;text-align:center"><p>${message}</p></body></html>`,
+    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>link expired</title></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.5 system-ui,sans-serif;padding:16px;box-sizing:border-box;text-align:center"><p>${message}</p>${STALE_ROUTE_RETRY_SCRIPT}</body></html>`,
     {
       status: 410,
       headers: { ...headers, "Content-Type": "text/html; charset=utf-8" },

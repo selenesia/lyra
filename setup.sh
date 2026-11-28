@@ -26,6 +26,7 @@ unattended runs read these instead of prompting:
   LYRA_ADCASH=y|n           enable or disable adcash
   LYRA_ADCASH_TAG_FILE=...  inline adcash zone script
   LYRA_RESET_TUTORIALS=y|n  make everyone redo the tutorials
+  LYRA_FRAME_HOST=...       frames.<domain> for site-isolated frames, or off
   LYRA_BLOCK="ip, cidr"     ips for --block
   LYRA_PUBLIC_IP=...        public ipv4 when detection fails
   MOCHI_INSTANCES, NURU_INSTANCES, TURN_HOST, TURN_PORT, TURN_USERNAME, TURN_CREDENTIAL
@@ -507,6 +508,25 @@ validate_adcash() {
   ' "$ADCASH_SOURCE"
 }
 
+configure_frame_host() {
+  FRAME_HOST_PATH="$ROOT/.frame-host"
+  FRAME_HOST=""
+  [ -s "$FRAME_HOST_PATH" ] && read -r FRAME_HOST < "$FRAME_HOST_PATH"
+  local choice="${LYRA_FRAME_HOST:-}"
+  if [ -z "$choice" ] && [ -t 0 ]; then
+    read -r -p "$TAG host for site-isolated frames, frames.<domain> with its own dns record (enter keeps ${FRAME_HOST:-off}, off turns it off) " choice || return 1
+  fi
+  case "$choice" in
+    "") ;;
+    off | OFF | n | no | none) FRAME_HOST="" ;;
+    *) FRAME_HOST="$(printf '%s' "$choice" | tr '[:upper:]' '[:lower:]')" ;;
+  esac
+  if [ -n "$FRAME_HOST" ] && ! [[ "$FRAME_HOST" =~ ^frames\.[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+    fail "LYRA_FRAME_HOST must be frames. followed by the site's domain"
+    return 1
+  fi
+}
+
 configure_tutorials() {
   TUTORIAL_RESET=0
   local choice="${LYRA_RESET_TUTORIALS:-}"
@@ -606,6 +626,7 @@ fi
 
 configure_adcash
 configure_tutorials
+configure_frame_host
 
 show_plan() {
   local wireguard="off, direct connection"
@@ -626,6 +647,7 @@ show_plan() {
   log "wireguard   $wireguard"
   log "adcash      $adcash"
   log "tutorials   $tutorials"
+  log "frames      ${FRAME_HOST:-off}"
   log "the site goes down while services are stopped, rebuilt, and restarted"
 }
 show_plan
@@ -940,6 +962,12 @@ case "$ADCASH_ACTION" in
     log "adcash disabled"
     ;;
 esac
+
+if [ -n "$FRAME_HOST" ]; then
+  printf '%s\n' "$FRAME_HOST" > "$FRAME_HOST_PATH"
+else
+  rm -f "$FRAME_HOST_PATH"
+fi
 
 if ! "$BUN_BIN" pm -g ls | grep -q "pm2@"; then
   if ! retry 3 "$BUN_BIN" add -g pm2; then
@@ -1582,6 +1610,16 @@ EOF
 sudo systemctl daemon-reload
 
 backup_file /etc/caddy/Caddyfile
+FRAME_HOST_CADDY=""
+if [ -n "${FRAME_HOST:-}" ]; then
+  FRAME_HOST_CADDY="    @frame_host host $FRAME_HOST
+    handle @frame_host {
+        reverse_proxy h2c://127.0.0.1:4444 {
+            header_up X-Real-IP {lyra_client_ip}
+        }
+    }
+"
+fi
 
 install_block_caddy
 sudo install -d -m 750 -o caddy -g caddy /var/log/caddy
@@ -1712,6 +1750,7 @@ http://127.0.0.1:4001 {
         default {http.request.remote.host}
     }
 
+${FRAME_HOST_CADDY:-}
     @internal_metrics path /metrics /stream/metrics /!!folio/metrics /api/auth/metrics /api/anime/metrics
     header @internal_metrics Cache-Control no-store
     respond @internal_metrics "metrics access denied... /ᐠ - ˕ -マ" 403
@@ -2025,6 +2064,7 @@ module.exports = {
         LYRA_METRICS_TOKEN: "$METRICS_TOKEN",
         MOCHI_ORIGIN: "http://127.0.0.1:4000",
         LYRA_WISP_PATH: "$LYRA_WISP_PATH",
+        LYRA_FRAME_HOST: "${FRAME_HOST:-}",
         NURU_TICKET_SECRET: "$NURU_TICKET_SECRET",
         LYRA_MEMORY_MB: "${LYRA_MEM%M}",
         LYRA_API_LIMIT_MAX: "$((PROXY_CPUS * 1000))",

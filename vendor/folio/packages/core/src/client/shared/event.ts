@@ -1,6 +1,7 @@
 import { iswindow } from "@client/entry";
 import { FolioClient } from "@client/index";
 import { getOwnPropertyDescriptorHandler } from "@client/helpers";
+import { rawMessageOrigin } from "@client/shared/postmessage";
 import {
 	Object_defineProperty,
 	Reflect_apply,
@@ -34,7 +35,7 @@ export default function (client: FolioClient, self: Self) {
 				if (typeof this.data === "object" && "$folio$origin" in this.data)
 					return this.data.$folio$origin;
 
-				return client.url.origin;
+				return rawMessageOrigin(client, this.source) ?? client.url.origin;
 			},
 			data() {
 				if (typeof this.data === "object" && "$folio$data" in this.data)

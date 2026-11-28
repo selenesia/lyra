@@ -13,7 +13,6 @@ import { RawHeaders } from "@mercuryworkshop/proxy-transports";
 import { TrackedHistoryState } from "@/fetch";
 import {
 	Performance_now,
-	Object_entries,
 	JSON_parse,
 	JSON_stringify,
 	TextEncoder_encode,
@@ -53,6 +52,8 @@ function isElementNode(node: ChildNode): node is Element {
 		node.type === ElementType.Style
 	);
 }
+
+const atomicElements = new Set(["script", "style", "svg", "math"]);
 
 class StreamingDomHandler extends DomHandler {
 	isPendingComment(node: ChildNode) {
@@ -148,7 +149,7 @@ export class IncrementalHtmlRewriter {
 		for (const node of parent.children) {
 			if (this.handler.isPendingComment(node)) break;
 			if (isElementNode(node)) {
-				if (["script", "style", "svg", "math"].includes(node.name)) {
+				if (atomicElements.has(node.name)) {
 					if (!this.completedElements.has(node)) break;
 					output += this.before(node);
 					output += serializeHtmlNode(traverseParsedHtml(node, this.context, this.meta));
@@ -362,6 +363,80 @@ export function unrewriteHtml(html: string, foreignContext?: ForeignContext) {
 	});
 }
 
+type AttributeRule = {
+	order: number;
+	attr: string;
+	selector: "*" | string[];
+	fn: (typeof htmlRules)[number]["fn"];
+};
+
+let attributeRuleIndex: Map<string, AttributeRule[]> | null = null;
+
+function attributeRules(): Map<string, AttributeRule[]> {
+	if (attributeRuleIndex) return attributeRuleIndex;
+	const index = new Map<string, AttributeRule[]>();
+	let order = 0;
+	for (const rule of htmlRules) {
+		for (const attr in rule) {
+			const selector = rule[attr.toLowerCase()];
+			order++;
+			if (typeof selector === "function" || selector === undefined) continue;
+			let list = index.get(attr);
+			if (!list) index.set(attr, (list = []));
+			list.push({ order, attr, selector, fn: rule.fn });
+		}
+	}
+	attributeRuleIndex = index;
+	return index;
+}
+
+const byRuleOrder = (a: AttributeRule, b: AttributeRule) => a.order - b.order;
+
+function rewriteAttributes(node: any, context: FolioContext, meta: URLMeta) {
+	const attribs = node.attribs;
+	const index = attributeRules();
+	let matched: AttributeRule[] | null = null;
+	let events: string[] | null = null;
+	for (const attr in attribs) {
+		const rules = index.get(attr);
+		if (rules) {
+			for (const rule of rules) {
+				if (rule.selector === "*" || rule.selector.includes(node.name)) {
+					(matched ??= []).push(rule);
+				}
+			}
+		}
+		if (attr.startsWith("on") && eventAttributes.has(attr)) {
+			(events ??= []).push(attr);
+		}
+	}
+
+	if (matched) {
+		if (matched.length > 1) matched.sort(byRuleOrder);
+		for (const { attr, fn } of matched) {
+			const value = attribs[attr];
+			if (value === undefined) continue;
+			const v = fn(value, context, meta, attribs);
+			if (v === null) delete attribs[attr];
+			else attribs[attr] = v;
+			attribs[`folio-attr-${attr}`] = value;
+		}
+	}
+
+	if (events) {
+		for (const attr of events) {
+			const value = attribs[attr];
+			attribs[`folio-attr-${attr}`] = value;
+			attribs[attr] = rewriteJs(
+				value as string,
+				`(inline ${attr} on element)`,
+				context,
+				meta
+			);
+		}
+	}
+}
+
 function traverseParsedHtml(
 	node: any,
 	context: FolioContext,
@@ -371,39 +446,7 @@ function traverseParsedHtml(
 		meta.base = new _URL(node.attribs.href, meta.origin);
 	}
 
-	if (node.attribs) {
-		for (const rule of htmlRules) {
-			for (const attr in rule) {
-				if (node.attribs[attr] === undefined) continue;
-				const sel = rule[attr.toLowerCase()];
-				if (typeof sel === "function") continue;
-
-				if (sel === "*" || sel.includes(node.name)) {
-					if (node.attribs[attr] !== undefined) {
-						const value = node.attribs[attr];
-						const v = rule.fn(value, context, meta, node.attribs);
-
-						if (v === null) delete node.attribs[attr];
-						else {
-							node.attribs[attr] = v;
-						}
-						node.attribs[`folio-attr-${attr}`] = value;
-					}
-				}
-			}
-		}
-		for (const [attr, value] of Object_entries(node.attribs)) {
-			if (attr.startsWith("on") && eventAttributes.has(attr)) {
-				node.attribs[`folio-attr-${attr}`] = value;
-				node.attribs[attr] = rewriteJs(
-					value as string,
-					`(inline ${attr} on element)`,
-					context,
-					meta
-				);
-			}
-		}
-	}
+	if (node.attribs) rewriteAttributes(node, context, meta);
 
 	if (node.name === "style" && node.children[0] !== undefined)
 		node.children[0].data = rewriteCss(node.children[0].data, context, meta);
@@ -479,13 +522,10 @@ function traverseParsedHtml(
 		}
 	}
 
-	if (node.childNodes) {
-		for (const childNode in node.childNodes) {
-			node.childNodes[childNode] = traverseParsedHtml(
-				node.childNodes[childNode],
-				context,
-				meta
-			);
+	const children = node.childNodes;
+	if (children) {
+		for (let i = 0; i < children.length; i++) {
+			children[i] = traverseParsedHtml(children[i], context, meta);
 		}
 	}
 

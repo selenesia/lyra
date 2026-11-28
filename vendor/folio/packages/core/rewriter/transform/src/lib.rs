@@ -111,6 +111,10 @@ impl<'alloc, 'data, T: Transform<'data>> Transformer<'alloc, 'data, T> {
 		self.inner.is_empty()
 	}
 
+	pub fn clear(&mut self) {
+		self.inner.clear();
+	}
+
 	#[allow(clippy::too_many_lines)]
 	pub fn perform(
 		&mut self,

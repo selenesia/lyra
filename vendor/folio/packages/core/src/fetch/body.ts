@@ -82,7 +82,15 @@ function cloneRewriteBody(body: RewriteCacheBody): RewriteCacheBody {
 }
 
 function ownRewriteBody(body: string | Uint8Array): RewriteCacheBody {
-	return typeof body === "string" ? body : Uint8Array.from(body);
+	if (typeof body === "string") return body;
+	if (
+		body.buffer instanceof ArrayBuffer &&
+		body.byteOffset === 0 &&
+		body.byteLength === body.buffer.byteLength
+	) {
+		return body as Uint8Array<ArrayBuffer>;
+	}
+	return body.slice() as Uint8Array<ArrayBuffer>;
 }
 
 function rewriteBodySize(body: RewriteCacheBody): number {
@@ -321,6 +329,9 @@ export async function rewriteBody(
 	switch (parsed.destination) {
 		case "iframe":
 		case "document":
+		case "frame":
+		case "object":
+		case "embed":
 			if (isHtmlMimeType(response.headers.get("content-type") ?? "")) {
 				return rewriteHtmlStream(handler, parsed, response);
 			} else {

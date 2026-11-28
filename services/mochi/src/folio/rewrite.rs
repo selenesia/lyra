@@ -28,7 +28,6 @@ const MAX_BASE_BYTES: usize = 2048;
 const MAX_URL_MODEL: u32 = 8192;
 const BLOCKING_DIGEST_BYTES: usize = 1024 * 1024;
 const FAILED_SCRIPT_TTL: Duration = Duration::from_secs(5 * 60);
-const BLOCKING_INFLATE_BYTES: usize = 64 * 1024;
 const MAX_OUTPUT_GROWTH: u64 = 8;
 const BROTLI_QUALITY: u32 = 5;
 const BROTLI_WINDOW: u32 = 22;
@@ -550,16 +549,11 @@ fn transcode_to_brotli(zstd: &[u8], length: u64) -> Option<Bytes> {
     Some(encoder.into_inner().into())
 }
 
-async fn inflated(payload: Bytes, limit: usize) -> Option<Bytes> {
-    let inflate = move || {
-        coding::decode(Coding::Zstd, &payload, limit)
-            .ok()
-            .map(Bytes::from)
-    };
-    if limit <= BLOCKING_INFLATE_BYTES {
-        return inflate();
-    }
-    tokio::task::spawn_blocking(inflate).await.ok().flatten()
+fn inflating_body(payload: Bytes) -> Body {
+    Body::from_stream(coding::decode_stream(
+        Coding::Zstd,
+        futures_util::stream::once(async move { Ok::<_, std::io::Error>(payload) }),
+    ))
 }
 
 pub(super) async fn respond(
@@ -608,13 +602,12 @@ pub(super) async fn respond(
     else {
         return original(body, &meta);
     };
-    let length = usize::try_from(script.length).unwrap_or(usize::MAX);
     let (served, payload) = if accepted.allows(Coding::Zstd) {
-        (Some(Coding::Zstd), Some(script.payload.zstd().clone()))
+        (Some(Coding::Zstd), Some(Body::from(script.payload.zstd().clone())))
     } else if accepted.allows(Coding::Br) {
-        (Some(Coding::Br), rewriter.brotli(&script).await)
+        (Some(Coding::Br), rewriter.brotli(&script).await.map(Body::from))
     } else {
-        (None, inflated(script.payload.zstd().clone(), length).await)
+        (None, Some(inflating_body(script.payload.zstd().clone())))
     };
     let Some(payload) = payload else {
         let _ = rewriter.decline::<()>("output");
@@ -624,7 +617,7 @@ pub(super) async fn respond(
     meta.raw_headers
         .push(("content-length".into(), script.length.to_string()));
     meta.rewritten = Some(if script.patched { 2 } else { 1 });
-    with_coding(response_with_meta(Body::from(payload), &meta), served)
+    with_coding(response_with_meta(payload, &meta), served)
 }
 
 

@@ -172,6 +172,7 @@ await run(
   ["run", "--filter", "@mercuryworkshop/folio", "rewriter:build"],
   {
     cwd: vendorDir,
+    env: { RELEASE: process.env.FOLIO_REWRITER_DEBUG === "1" ? "0" : "1" },
   },
 );
 await run(

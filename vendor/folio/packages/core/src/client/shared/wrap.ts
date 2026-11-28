@@ -4,46 +4,54 @@ import { FolioClient } from "@client/index";
 import { indirectEval } from "@client/shared/eval";
 import { Object_defineProperty } from "@/shared/snapshot";
 
+function proxiedParent(self: GlobalThis): GlobalThis | Window {
+	const parent: unknown = self.parent;
+	if (parent === self) return self;
+	try {
+		return FOLIOCLIENT in (parent as Window) ? (parent as Window) : self;
+	} catch {
+		return parent as Window;
+	}
+}
+
+function proxiedTop(client: FolioClient, self: GlobalThis): GlobalThis | Window {
+	let current: GlobalThis | Window = self;
+	for (let depth = client.ancestorOrigins.length; depth > 0; depth--) {
+		const parent = current.parent;
+		if (parent === current) break;
+		current = parent;
+	}
+	return current;
+}
+
 export function createWrapFn(client: FolioClient, self: GlobalThis) {
 	let wrappedParent: GlobalThis | Window | null = null;
 	let wrappedTop: GlobalThis | Window | null = null;
-	if (iswindow) {
-		try {
-			if (FOLIOCLIENT in self.parent) {
-				wrappedParent = self.parent;
-			} else {
-				wrappedParent = self;
-			}
-		} catch {
-			wrappedParent = self;
-		}
-		let current: GlobalThis | Window = self;
-		for (;;) {
-			const test = current.parent.self;
-			if (test === current) break;
 
-			try {
-				if (!(FOLIOCLIENT in test)) break;
-			} catch {
-				break;
-			}
-			current = test;
-		}
-		wrappedTop = current;
-	}
+	const nativeLocation = self.location;
+	const nativeParent = iswindow ? self.parent : undefined;
+	const nativeTop = iswindow ? self.top : undefined;
 
 	return function (identifier: any, strict: boolean) {
-		if (identifier === self.location) return client.locationProxy;
+		const type = typeof identifier;
+		if (type !== "object" && type !== "function") return identifier;
+		if (identifier === nativeLocation) return client.locationProxy;
+		if (
+			iswindow && type === "function" && identifier === self.postMessage &&
+			client.box.unproxy.get(identifier) === client.natives.store["window.postMessage"]
+		) {
+			return self[client.config.globals.wrappostmessagefn](self).postMessage;
+		}
 		if (identifier === self.eval) {
 			const bound = indirectEval.bind(client, strict);
 			client.box.unproxy.set(bound, self.eval);
 			return bound;
 		}
 		if (iswindow) {
-			if (identifier === self.parent) {
-				return wrappedParent;
-			} else if (identifier === self.top) {
-				return wrappedTop;
+			if (identifier === nativeParent) {
+				return (wrappedParent ??= proxiedParent(self));
+			} else if (identifier === nativeTop) {
+				return (wrappedTop ??= proxiedTop(client, self));
 			}
 		}
 		return identifier;

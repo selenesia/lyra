@@ -1,6 +1,6 @@
 import { openRoute } from "@/shared/route";
 import { Object_entries, Object_keys, _URL, Error } from "@/shared/snapshot";
-import { unrewriteUrl, URLMeta } from "@rewriters/url";
+import { parseAncestorOrigins, unrewriteUrl, URLMeta } from "@rewriters/url";
 import {
 	FolioFetchHandler,
 	FolioFetchParsed,
@@ -15,6 +15,7 @@ export const QP = {
 	topFrame: "$tf",
 	parentFrame: "$pf",
 	isIframe: "$iframe",
+	ancestorOrigins: "$ao",
 	mode: "$mode",
 	credentials: "$cred",
 	destination: "$dest",
@@ -73,7 +74,10 @@ export function parseRequest(
 	}
 	const url = new _URL(unrewriteUrl(strippedUrl, handler.context));
 
-	if (url.origin === new _URL(request.rawUrl).origin) {
+	if (
+		url.origin === new _URL(request.rawUrl).origin ||
+		url.origin === handler.context.crossSitePrefix?.origin
+	) {
 		throw new Error(
 			"attempted to fetch from same origin - this means the site has obtained a reference to the real origin, aborting"
 		);
@@ -128,6 +132,7 @@ export function parseRequest(
 		topFrameName: params.topFrame,
 		parentFrameName: params.parentFrame,
 		referrerPolicy: params.referrerPolicy,
+		ancestorOrigins: parseAncestorOrigins(params.ancestorOrigins),
 	};
 
 	const parsed: FolioFetchParsed = {

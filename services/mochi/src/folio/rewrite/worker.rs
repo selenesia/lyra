@@ -13,6 +13,7 @@ pub const WORKER_ARG: &str = "--folio-rewrite-worker";
 pub const MAX_JOB_BYTES: usize = 64 * 1024;
 pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const ZSTD_LEVEL: i32 = 3;
+const ARENA_KEEP_BYTES: usize = 32 * 1024 * 1024;
 const MARKER_FILL: u8 = b'_';
 
 static HEAP_CAP: AtomicUsize = AtomicUsize::new(0);
@@ -299,7 +300,7 @@ impl RewriteSession {
 
     pub fn rewrite(&mut self, job: &WorkerJob, body: &[u8]) -> (WorkerReply, Vec<u8>) {
         let result = self.rewrite_body(job, body);
-        self.alloc.reset();
+        self.recycle_arena();
         match result {
             Ok((patched, length, payload)) => (WorkerReply::Rewritten { patched, length }, payload),
             Err(reason) => {
@@ -311,6 +312,14 @@ impl RewriteSession {
                     Vec::new(),
                 )
             }
+        }
+    }
+
+    fn recycle_arena(&mut self) {
+        if self.alloc.capacity() > ARENA_KEEP_BYTES {
+            self.alloc = Allocator::default();
+        } else {
+            self.alloc.reset();
         }
     }
 

@@ -1,7 +1,7 @@
 use std::{cmp::Ordering, fmt::Write as _};
 
 use oxc::{
-	allocator::Allocator,
+	allocator::{Allocator, StringBuilder},
 	ast::ast::AssignmentOperator,
 	span::{Atom, Span},
 };
@@ -62,8 +62,9 @@ mod tests {
 			(JsChangeType::ScramErrFn { ident: Atom::from("e") }, "x123(e);"),
 			(JsChangeType::SetRealmFn, "x456({})."),
 		] {
+			let alloc = Allocator::default();
 			let change = JsChange::new(Span::new(0, 0), ty)
-				.into_low_level(&(&cfg, &flags), 0);
+				.into_low_level(&(&cfg, &flags, &alloc), 0);
 			let source: String = change.change.iter().map(|part| match part {
 				TransformElement::Str(value) => (*value).to_owned(),
 				TransformElement::U32(value) => value.to_string(),
@@ -159,7 +160,7 @@ impl<'alloc: 'data, 'data> JsChange<'alloc, 'data> {
 }
 
 impl<'alloc: 'data, 'data> Transform<'data> for JsChange<'alloc, 'data> {
-	type ToLowLevelData = (&'data Config, &'data Flags);
+	type ToLowLevelData = (&'data Config, &'data Flags, &'data Allocator);
 
 	fn span(&self) -> Span {
 		self.span
@@ -168,7 +169,7 @@ impl<'alloc: 'data, 'data> Transform<'data> for JsChange<'alloc, 'data> {
 	#[allow(clippy::too_many_lines)]
 	fn into_low_level(
 		self,
-		(cfg, flags): &Self::ToLowLevelData,
+		(cfg, flags, alloc): &Self::ToLowLevelData,
 		offset: i32,
 	) -> TransformLL<'data> {
 		use JsChangeType as Ty;
@@ -204,7 +205,7 @@ impl<'alloc: 'data, 'data> Transform<'data> for JsChange<'alloc, 'data> {
 				restids,
 				location_assigned,
 			} => {
-				let mut steps = String::new();
+				let mut steps = StringBuilder::new_in(alloc);
 				for id in restids {
 					let _ = write!(steps, "{}({}),", cfg.cleanrestfn, id.as_str());
 				}
@@ -215,7 +216,7 @@ impl<'alloc: 'data, 'data> Transform<'data> for JsChange<'alloc, 'data> {
 						cfg.trysetfn, cfg.templocid, cfg.templocid
 					);
 				}
-				let steps: &'static str = Box::leak(steps.into_boxed_str());
+				let steps: &'data str = steps.into_str();
 				LL::insert(transforms!["((t)=>(", &steps, "t))("])
 			}
 			Ty::CleanFunction {
@@ -225,7 +226,7 @@ impl<'alloc: 'data, 'data> Transform<'data> for JsChange<'alloc, 'data> {
 				wrap,
 				declare_local_location,
 			} => {
-				let mut steps = String::new();
+				let mut steps = StringBuilder::new_in(alloc);
 
 				if expression {
 					for id in restids {
@@ -238,7 +239,7 @@ impl<'alloc: 'data, 'data> Transform<'data> for JsChange<'alloc, 'data> {
 							cfg.trysetfn, cfg.templocid, cfg.templocid
 						);
 					}
-					let steps: &'static str = Box::leak(steps.into_boxed_str());
+					let steps: &'data str = steps.into_str();
 					LL::insert(transforms!["(", &steps])
 				} else {
 					if declare_local_location {
@@ -254,7 +255,7 @@ impl<'alloc: 'data, 'data> Transform<'data> for JsChange<'alloc, 'data> {
 							cfg.trysetfn, cfg.templocid, cfg.templocid
 						);
 					}
-					let steps: &'static str = Box::leak(steps.into_boxed_str());
+					let steps: &'data str = steps.into_str();
 					if wrap {
 						LL::insert(transforms!["{", &steps])
 					} else {
@@ -267,7 +268,7 @@ impl<'alloc: 'data, 'data> Transform<'data> for JsChange<'alloc, 'data> {
 				location_assigned,
 				declare_local_location,
 			} => {
-				let mut steps = String::new();
+				let mut steps = StringBuilder::new_in(alloc);
 				for id in restids {
 					let _ = write!(steps, "{}({}),", cfg.cleanrestfn, id.as_str());
 				}
@@ -278,7 +279,7 @@ impl<'alloc: 'data, 'data> Transform<'data> for JsChange<'alloc, 'data> {
 						cfg.trysetfn, cfg.templocid, cfg.templocid
 					);
 				}
-				let steps: &'static str = Box::leak(steps.into_boxed_str());
+				let steps: &'data str = steps.into_str();
 				if declare_local_location {
 					LL::insert(transforms![
 						",",
@@ -414,12 +415,18 @@ impl<'alloc: 'data, 'data> JsChanges<'alloc, 'data> {
 	}
 
 	#[inline]
+	pub fn clear(&mut self) {
+		self.inner.clear();
+	}
+
+	#[inline]
 	pub fn perform(
 		&mut self,
 		js: &'data str,
 		cfg: &'data Config,
 		flags: &'data Flags,
 	) -> Result<TransformResult<'alloc>, RewriterError> {
-		Ok(self.inner.perform(js, &(cfg, flags), true)?)
+		let alloc = self.inner.get_alloc()?;
+		Ok(self.inner.perform(js, &(cfg, flags, alloc), true)?)
 	}
 }

@@ -50,6 +50,7 @@ export type FolioContext = {
 	config: FolioConfig;
 	prefix: URL;
 	routePrefix?: URL;
+	crossSitePrefix?: URL;
 	interface: FolioInterface;
 	cookieJar: CookieJar;
 	hooks?: {

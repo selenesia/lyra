@@ -57,9 +57,43 @@ export function decodeRouteToken(token: string): string {
 	}
 }
 
+const ROUTE_PATH = /^(.*\/f)\/[a-z0-9]+\/[a-z0-9]+\//;
+type RoutePrefix = { origin: string; pathname: string; base: string } | null;
+const routePrefixes = new Map<string, RoutePrefix>();
+
+function routePrefix(prefix: URL): RoutePrefix {
+	const href = prefix.href;
+	let cached = routePrefixes.get(href);
+	if (cached !== undefined) return cached;
+	const base = prefix.pathname.match(ROUTE_PATH)?.[1];
+	cached =
+		base !== undefined &&
+		(prefix.protocol === "https:" || prefix.protocol === "http:") &&
+		!prefix.search &&
+		!prefix.hash &&
+		href === prefix.origin + prefix.pathname
+			? { origin: prefix.origin, pathname: prefix.pathname, base }
+			: null;
+	if (routePrefixes.size >= 64) routePrefixes.clear();
+	routePrefixes.set(href, cached);
+	return cached;
+}
+
+export function sealRouteSegment(
+	prefix: URL,
+	segment: string,
+	search: string,
+	fragment: string
+): string | null {
+	const route = routePrefix(prefix);
+	if (!route) return null;
+	const token = encodeRouteToken(route.pathname + segment + search);
+	return route.origin + route.base + "?s=" + token + (fragment ? "#" + encodeRouteToken(fragment) : "");
+}
+
 export function sealRoute(input: string | URL): string {
 	const url = new NativeURL(String(input));
-	const route = url.pathname.match(/^(.*\/f)\/[a-z0-9]+\/[a-z0-9]+\//);
+	const route = url.pathname.match(ROUTE_PATH);
 	if (!route) return url.href;
 	const hash = url.hash;
 	url.hash = "";
@@ -69,7 +103,7 @@ export function sealRoute(input: string | URL): string {
 
 export function sealRoutePrefix(input: string | URL): string {
 	const url = new NativeURL(String(input));
-	const route = url.pathname.match(/^(.*\/f)\/[a-z0-9]+\/[a-z0-9]+\//);
+	const route = url.pathname.match(ROUTE_PATH);
 	if (!route || url.hash) return url.href;
 	return url.origin + route[1] + "/~" + encodeRouteToken(url.pathname + url.search) + "/";
 }

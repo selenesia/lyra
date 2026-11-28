@@ -1,4 +1,4 @@
-import { isHtmlMimeType, FolioHeaders } from "@/shared";
+import { isHtmlMimeType, isXmlMimeType, FolioHeaders } from "@/shared";
 import { BareResponse } from "@mercuryworkshop/proxy-transports";
 import { FolioFetchParsed } from ".";
 
@@ -15,8 +15,33 @@ export function normalizeContentType(
 	headers.set("content-type", "text/html; charset=utf-8");
 }
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
+
 export function isRedirect(response: BareResponse) {
-	return response.status >= 300 && response.status < 400;
+	return REDIRECT_STATUSES.has(response.status);
+}
+
+export function hasNullBodyStatus(response: BareResponse) {
+	return NULL_BODY_STATUSES.has(response.status);
+}
+
+const RENDERED_DOCUMENT_DESTINATIONS = new Set([
+	"document",
+	"iframe",
+	"frame",
+	"object",
+	"embed",
+]);
+
+export function sandboxUnrewritableDocument(
+	parsed: FolioFetchParsed,
+	headers: FolioHeaders
+) {
+	if (!RENDERED_DOCUMENT_DESTINATIONS.has(parsed.destination)) return;
+	if (!isXmlMimeType(headers.get("content-type") ?? "")) return;
+	headers.set("content-security-policy", "sandbox");
 }
 
 export function isDocument(parsed: FolioFetchParsed) {

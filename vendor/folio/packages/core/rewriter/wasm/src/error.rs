@@ -21,6 +21,8 @@ pub enum RewriterError {
 
 	#[error("{0} was not {1}")]
 	Not(&'static str, &'static str),
+	#[error("rewriter is not configured")]
+	Unconfigured,
 }
 
 impl From<JsValue> for RewriterError {

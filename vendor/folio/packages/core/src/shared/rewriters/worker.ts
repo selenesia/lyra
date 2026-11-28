@@ -22,19 +22,25 @@ export function rewriteWorkers(
 	let str = context.interface.getWorkerInjectScripts(meta, isModule, script);
 
 	const encapsulate = flagEnabled("encapsulateWorkers", context, meta.origin);
-	if (prerewritten && encapsulate && js instanceof Uint8Array) {
-		const bytes = js[0] === 0xef && js[1] === 0xbb && js[2] === 0xbf
-			? js.subarray(3) : js;
+	const encapsulateBytes = (code: Uint8Array) => {
+		const bytes = code[0] === 0xef && code[1] === 0xbb && code[2] === 0xbf
+			? code.subarray(3) : code;
 		const aligned = bytes.length - bytes.length % 3;
 		const suffix = TextEncoder_encode(`//# sourceURL=${url}`);
 		const tail = new Uint8Array(bytes.length - aligned + suffix.length);
 		tail.set(bytes.subarray(aligned));
 		tail.set(suffix, bytes.length - aligned);
 		return str + script(dataPrefix + bytesToBase64(bytes.subarray(0, aligned)) + bytesToBase64(tail));
+	};
+	if (prerewritten && encapsulate && js instanceof Uint8Array) {
+		return encapsulateBytes(js);
 	}
 	let rewritten = prerewritten
 		? js
 		: rewriteJs(js, url, context, meta, isModule);
+	if (encapsulate && rewritten instanceof Uint8Array) {
+		return encapsulateBytes(rewritten);
+	}
 	if (typeof rewritten !== "string") {
 		rewritten = TextDecoder_decode(rewritten);
 	}

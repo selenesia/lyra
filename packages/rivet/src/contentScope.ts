@@ -24,6 +24,14 @@ function windowSetterFor(win: Window, property: PropertyKey): boolean {
   return false;
 }
 
+const functionToString = Function.prototype.toString;
+
+function isClassLike(value: object): boolean {
+  if (!("prototype" in value)) return false;
+  const source = functionToString.call(value);
+  return source.startsWith("class") || source.endsWith("[native code] }");
+}
+
 function scopeKey(): string {
   const random =
     typeof crypto?.randomUUID === "function"
@@ -60,13 +68,15 @@ export function createContentScriptScope(
       if (GLOBAL_ALIASES.has(property)) return scope;
       const value = Reflect.get(win, property, win) as unknown;
       if (value === win && FRAME_ALIASES.has(property)) return scope;
-      if (typeof value !== "function" || "prototype" in value) return value;
+      if (typeof value !== "function") return value;
       let method = methods.get(value);
       if (!method) {
-        method = new Proxy(value, {
-          apply: (fn, thisArg, args) =>
-            Reflect.apply(fn, thisArg === scope ? win : thisArg, args),
-        });
+        method = isClassLike(value)
+          ? value
+          : new Proxy(value, {
+              apply: (fn, thisArg, args) =>
+                Reflect.apply(fn, thisArg === scope ? win : thisArg, args),
+            });
         methods.set(value, method);
       }
       return method;
